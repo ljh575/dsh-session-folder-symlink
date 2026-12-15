@@ -4,7 +4,6 @@
   "description": "One private folder per new DeepSeek Harness conversation, created on the first message; renames become directory links (symlink/junction) or rename the folder itself, on Windows, macOS and Linux.",
   "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "workspace", "sessions", "symlink"],
   "license": "MIT",
-  "private": true,
   "author": "ljh575",
   "repository": {
     "type": "git",

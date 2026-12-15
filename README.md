@@ -1,16 +1,16 @@
 # dsh-session-folder-symlink
 
+[English](README.en.md) | **简体中文**
+
 DeepSeek Harness host 插件：每个新会话一个独立文件夹；**会话改名时默认真实文件夹不动，新名称以目录链接（软链接 / junction）出现**；也可配置为直接改名文件夹，链接创建失败时自动回落为改名。兼容 Windows / macOS / Linux。
 
-One private folder per new conversation, with renames as directory links (symlink/junction) on Windows, macOS and Linux.
-
-## 安装 / Install
+## 安装
 
 ```sh
-# 从 GitHub / from GitHub
+# 从 GitHub
 dsh plugin --profile <profile> add github:ljh575/dsh-session-folder-symlink
 
-# 本地目录 / local checkout
+# 本地目录
 dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 ```
 

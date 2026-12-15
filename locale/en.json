@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session folders with title links",
+    "description": "On the first message of every new conversation, creates <root>/<date>-<id8>-<first message summary>/ (with process/ and output/) and switches the working directory there. With titleMode symlink (default) the real folder is not renamed: manual renames appear as directory links <date>-<id8>-<title> next to it (prefix template configurable, 64 characters by default); with titleMode rename the folder itself takes that name and the working directory follows. In symlink mode a link that cannot be created falls back to renaming the folder (renameFallback, on by default). Automatic titles are handled only when linkAutoTitles is on (off by default). Earlier links are kept unless keepPreviousLinks is off. Links are relative symlinks on macOS and Linux; on Windows a directory symlink is tried first and an NTFS junction (no admin needed) is used otherwise. Settings: enabled, root, subfolders, readme, promptSection, folderSummaryChars, linkPrefix, maxNameChars, linkAutoTitles, keepPreviousLinks, windowsLinkType, titleMode, renameFallback. Enable only one session-folder plugin."
+  }
+}

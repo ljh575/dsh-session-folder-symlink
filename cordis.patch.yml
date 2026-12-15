@@ -1,0 +1,24 @@
+# dsh-session-folder-symlink — one Loader row.
+#
+# Override config in this profile's own cordis.patch.yml layer (an override
+# replaces the whole config), for example:
+#
+#   - id: session-folder-symlink
+#     config:
+#       enabled: true
+#       root: ''                      # '' = session workspace; relative = inside it; absolute, %VAR%, $VAR, ~
+#       subfolders: [process, output]
+#       readme: true
+#       promptSection: true
+#       folderSummaryChars: 36        # first-message summary in the real folder name (0 = none)
+#       linkPrefix: '{date}-{id8}-'   # {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
+#       maxNameChars: 64              # link name length including the prefix
+#       linkAutoTitles: false         # true = automatic titles also create links (default: manual renames only)
+#       keepPreviousLinks: true       # keep links of earlier titles
+#       windowsLinkType: auto         # auto (symlink, fallback junction) | symlink | junction
+#       titleMode: symlink            # symlink = add a directory link per title | rename = rename the folder itself
+#       renameFallback: true          # symlink mode: rename the folder when a link cannot be created
+- insert:
+    - id: session-folder-symlink
+      name: 'dsh-session-folder-symlink'
+      config: {}

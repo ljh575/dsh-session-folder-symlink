@@ -1,0 +1,36 @@
+{
+  "name": "dsh-session-folder-symlink",
+  "version": "1.0.0",
+  "description": "One private folder per new DeepSeek Harness conversation, created on the first message; renames become directory links (symlink/junction) or rename the folder itself, on Windows, macOS and Linux.",
+  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "workspace", "sessions", "symlink"],
+  "license": "MIT",
+  "private": true,
+  "author": "ljh575",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ljh575/dsh-session-folder-symlink.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ljh575/dsh-session-folder-symlink/issues"
+  },
+  "homepage": "https://github.com/ljh575/dsh-session-folder-symlink#readme",
+  "engines": {
+    "dsh": ">=0.3.0-rc.2"
+  },
+  "scripts": {
+    "test": "node --test test/plugin.test.js"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": ["index.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "LICENSE"],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

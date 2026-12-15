@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "会话文件夹（标题软链接）",
+    "description": "每个新会话在发出第一条消息时创建 <root>/<日期>-<ID前8位>-<首条消息摘要>/（含 process/ 与 output/），并把工作目录切过去。titleMode 默认 symlink：真实文件夹不改名，手动改名以目录链接 <日期>-<ID前8位>-<标题> 出现在旁边（前缀模板可自定义，默认最长 64 字符）；设为 rename 则直接把文件夹改成该名称，工作目录随之切换。symlink 模式下链接创建失败时默认改名文件夹（renameFallback）。自动生成的标题默认不处理，开启 linkAutoTitles 后才处理。旧链接默认保留，可用 keepPreviousLinks 改为替换。macOS / Linux 使用相对软链接；Windows 优先目录软链接，无权限时改用 NTFS 目录联接（junction，无需管理员）。配置项：enabled、root、subfolders、readme、promptSection、folderSummaryChars、linkPrefix、maxNameChars、linkAutoTitles、keepPreviousLinks、windowsLinkType、titleMode、renameFallback。请只启用一个会话文件夹类插件。"
+  }
+}

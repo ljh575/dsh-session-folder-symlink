@@ -7,6 +7,9 @@ A DeepSeek Harness host plugin. Every new conversation gets a private folder, an
 ## Install
 
 ```sh
+# from npm
+dsh plugin --profile <profile> add dsh-session-folder-symlink
+
 # from GitHub
 dsh plugin --profile <profile> add github:ljh575/dsh-session-folder-symlink
 

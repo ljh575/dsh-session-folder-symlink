@@ -7,6 +7,9 @@ DeepSeek Harness host 插件：每个新会话一个独立文件夹；**会话�
 ## 安装
 
 ```sh
+# 从 npm
+dsh plugin --profile <profile> add dsh-session-folder-symlink
+
 # 从 GitHub
 dsh plugin --profile <profile> add github:ljh575/dsh-session-folder-symlink
 

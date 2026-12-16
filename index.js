@@ -1,27 +1,32 @@
 /**
- * dsh-session-folder-symlink 2.x — a DeepSeek Harness host plugin.
+ * dsh-session-folder-symlink — a DeepSeek Harness host plugin.
  *
- * Real folder (created on the first message):
+ * Real folder: created on the first message under a provisional name
  *
- *   <root>/<YYYY-MM-DD>-<id8>-<first message summary>/
+ *   <root>/<YYYY-MM-DD>-<id8>/
  *     process/  output/  README.md  .session-folder.json
  *
- * Titles (`titleMode`):
+ * and renamed to the first conversation title — the summary title produced
+ * for the first message, or a manual title — as soon as one exists:
  *
- *   symlink (default): <root>/<linkPrefix expanded><title>  ->  <real folder>
- *                      the real folder is never renamed.
- *   rename:            the real folder itself is renamed to
- *                      <linkPrefix expanded><title> and the working
- *                      directory follows it.
+ *   <root>/<linkPrefix expanded><first title>/
+ *
+ * That first title is the real directory itself; it never gets a link of its
+ * own. The first-message text is not used for the folder name. Later titles:
+ *
+ *   symlink (default): <root>/<linkPrefix expanded><new title> -> <real folder>
+ *                      the real folder keeps the first title's name.
+ *   rename:            the real folder is renamed to the new title and the
+ *                      working directory follows it.
  *
  * With `renameFallback` (default on) a link that cannot be created (symlink
  * and, on Windows `auto`, junction both failed) falls back to renaming the
  * folder. Renames wait for the end of a running turn so commands in flight
  * never lose their directory.
  *
- * User renames create links. Automatic (provider) titles create links only
- * when `linkAutoTitles` is on (off by default); after a user rename the
- * session is pinned and automatic titles never do.
+ * After the first title, automatic (provider) titles create links only when
+ * `linkAutoTitles` is on (off by default); after a user rename the session
+ * is pinned and automatic titles never do.
  * Previous links are kept by default (`keepPreviousLinks`); when disabled,
  * only links that still resolve to this session's folder are removed, and a
  * link is never followed into the folder.
@@ -65,7 +70,6 @@ const DEFAULTS = Object.freeze({
   subfolders: ['process', 'output'],
   readme: true,
   promptSection: true,
-  folderSummaryChars: 36,
   linkPrefix: '{date}-{id8}-',
   maxNameChars: 64,
   linkAutoTitles: false,
@@ -112,7 +116,6 @@ export const Config = Schema
     subfolders: Schema.array(Schema.string()).default([...DEFAULTS.subfolders]).description('Subfolders created in every session folder.'),
     readme: Schema.boolean().default(DEFAULTS.readme).description('Write a README.md stub into each session folder.'),
     promptSection: Schema.boolean().default(DEFAULTS.promptSection).description('Tell the model where to keep files.'),
-    folderSummaryChars: Schema.natural().min(0).max(80).default(DEFAULTS.folderSummaryChars).description('Characters of the first message kept in the real folder name.'),
     linkPrefix: Schema.string().default(DEFAULTS.linkPrefix).description('Link-name prefix template: {date} {id8} {id} {time} {yyyy} {mm} {dd}. Empty = title only.'),
     maxNameChars: Schema.natural().min(16).max(200).default(DEFAULTS.maxNameChars).description('Maximum link-name length including the prefix.'),
     linkAutoTitles: Schema.boolean().default(DEFAULTS.linkAutoTitles).description('Also create links for automatically generated titles (off = only manual renames create links).'),
@@ -147,7 +150,6 @@ export function resolveSettings(config) {
     subfolders,
     readme: asBoolean(config?.readme, DEFAULTS.readme),
     promptSection: asBoolean(config?.promptSection, DEFAULTS.promptSection),
-    folderSummaryChars: asInt(config?.folderSummaryChars, 0, 80, DEFAULTS.folderSummaryChars),
     linkPrefix: asString(config?.linkPrefix, DEFAULTS.linkPrefix),
     maxNameChars: asInt(config?.maxNameChars, 16, 200, DEFAULTS.maxNameChars),
     linkAutoTitles: asBoolean(config?.linkAutoTitles, DEFAULTS.linkAutoTitles),
@@ -209,11 +211,9 @@ export function expandPrefix(template, sessionId, createdAt) {
   return expanded.replace(UNSAFE, '')
 }
 
-/** Real folder name: <date>-<id8>[-<summary>]. */
-export function folderName(sessionId, createdAt, firstText, summaryChars) {
-  const base = `${dateParts(createdAt).date}-${shortId(sessionId)}`
-  const summary = summaryChars > 0 ? clip(cleanText(firstText), summaryChars).trim() : ''
-  return finishName(summary ? `${base}-${summary}` : base) || base
+/** Provisional real folder name used until the first title is known: <date>-<id8>. */
+export function folderName(sessionId, createdAt) {
+  return `${dateParts(createdAt).date}-${shortId(sessionId)}`
 }
 
 /**
@@ -285,6 +285,11 @@ function titleEvents(session) {
   } catch {
     return []
   }
+}
+
+/** First title that may name the real folder: a provider summary or a user title. */
+function firstNamingTitle(titles) {
+  return titles.find(data => data.source?.kind === 'provider' || data.source?.kind === 'user')
 }
 
 // --------------------------------------------------------------- filesystem
@@ -524,11 +529,11 @@ export function apply(ctx, config) {
 
   // ------------------------------------------------------- folder creation
 
-  const createFolder = async (agent, session, messages, signal) => {
+  const createFolder = async (agent, session, signal) => {
     const header = session.header
     const root = expandRoot(settings.root, header.cwd)
     await mkdir(root, { recursive: true })
-    const base = folderName(session.id, header.createdAt, firstText(messages), settings.folderSummaryChars)
+    const base = folderName(session.id, header.createdAt)
     let folder
     for (let index = 1; index <= 50 && folder === undefined; index++) {
       const candidate = join(root, index === 1 ? base : `${base}-${index}`)
@@ -554,6 +559,8 @@ export function apply(ctx, config) {
         folder: basename(folder),
         createdAt: new Date().toISOString(),
         pinned: false,
+        naming: 'title',
+        namedTitle: null,
         links: [],
         history: [],
       })
@@ -562,7 +569,7 @@ export function apply(ctx, config) {
     await ctx.workingDirectory.set(agent, folder, signal)
     folders.set(String(session.id), folder)
     log?.info?.(`${PLUGIN}: session "${session.id}" -> ${folder}`)
-    // Titles accepted before the folder existed get their link now.
+    // A title accepted before the folder existed names it (or links it) now.
     await reconcile(session)
   }
 
@@ -577,7 +584,7 @@ export function apply(ctx, config) {
         if (eligibleSession(session)
           && currentDirectory(session) === session.header.cwd
           && !hadModelReply(session)) {
-          await enqueue(key, () => createFolder(agent, session, payload.messages, payload.signal))
+          await enqueue(key, () => createFolder(agent, session, payload.signal))
         }
       } catch (error) {
         // Never block the conversation: it continues in the workspace.
@@ -610,7 +617,7 @@ export function apply(ctx, config) {
    * Rename the real folder to the title name and move the working directory
    * with it. Deferred while a turn runs or no live Agent is known.
    */
-  const renameFolder = async (session, folder, title, source, marker, names) => {
+  const renameFolder = async (session, folder, title, source, marker, names, initial = false) => {
     const key = String(session.id)
     const markerPath = join(folder, MARKER)
     const { parent, prefix, max } = names
@@ -633,6 +640,11 @@ export function apply(ctx, config) {
       if (name === '') return
       if (sameName(name, basename(folder))) {
         pendingRenames.delete(key)
+        if (initial) {
+          marker.naming = 'title'
+          marker.namedTitle = title
+        }
+        if (source === 'user') marker.pinned = true
         await writeJson(markerPath, marker)
         return
       }
@@ -672,6 +684,14 @@ export function apply(ctx, config) {
     folders.set(key, target.path)
     pendingRenames.delete(key)
     log?.info?.(`${PLUGIN}: renamed ${folder} -> ${target.path}`)
+    if (settings.readme) {
+      try {
+        const readmePath = join(target.path, 'README.md')
+        const old = await readFile(readmePath, 'utf8')
+        const oldHeading = `# ${basename(folder)}\n`
+        if (old.startsWith(oldHeading)) await writeFile(readmePath, `# ${target.name}\n${old.slice(oldHeading.length)}`, 'utf8')
+      } catch {}
+    }
 
     // Earlier links pointed at the old name: point them at the new one.
     const relinked = []
@@ -686,32 +706,52 @@ export function apply(ctx, config) {
       }
     }
     const at = new Date().toISOString()
+    if (initial) {
+      marker.naming = 'title'
+      marker.namedTitle = title
+    }
+    if (source === 'user') marker.pinned = true
     marker.links = relinked
     marker.folder = target.name
     marker.current = target.name
     const history = Array.isArray(marker.history) ? marker.history.slice(-49) : []
-    history.push({ title, source, renamed: target.name, from: basename(folder), at })
+    history.push({ title, source, renamed: target.name, from: basename(folder), at, ...(initial ? { initial: true } : {}) })
     marker.history = history
     await writeJson(join(target.path, MARKER), marker)
   }
 
-  const ensureLink = async (session, folder, title, source) => {
-    const markerPath = join(folder, MARKER)
-    const marker = (await readJson(markerPath)) ?? { plugin: PLUGIN, version: MARKER_VERSION, sessionId: String(session.id), folder: basename(folder), links: [], history: [] }
-    const links = Array.isArray(marker.links) ? marker.links : []
-    const pinNow = source === 'user' && marker.pinned !== true
-    if (source === 'user') marker.pinned = true
-    else if (marker.pinned) return
-
+  /** Parent, expanded prefix and length budget for a name placed next to `folder`. */
+  const linkNames = (session, folder) => {
     const parent = dirname(folder)
     const prefix = expandPrefix(settings.linkPrefix, session.id, session.header?.createdAt)
     let max = settings.maxNameChars
     if (IS_WINDOWS) max = Math.min(max, WINDOWS_PATH_BUDGET - charLength(parent) - 1)
     if (max < 8) {
       log?.warn?.(`${PLUGIN}: path too long for a link next to ${folder}`)
+      return undefined
+    }
+    return { parent, prefix, max }
+  }
+
+  const ensureLink = async (session, folder, title, source) => {
+    const markerPath = join(folder, MARKER)
+    const marker = (await readJson(markerPath)) ?? { plugin: PLUGIN, version: MARKER_VERSION, sessionId: String(session.id), folder: basename(folder), links: [], history: [] }
+    // The folder's own naming title never gets a link.
+    if (marker.namedTitle === title) {
+      if (source === 'user' && marker.pinned !== true) {
+        marker.pinned = true
+        await writeJson(markerPath, marker)
+      }
       return
     }
-    const names = { parent, prefix, max }
+    const links = Array.isArray(marker.links) ? marker.links : []
+    const pinNow = source === 'user' && marker.pinned !== true
+    if (source === 'user') marker.pinned = true
+    else if (marker.pinned) return
+
+    const names = linkNames(session, folder)
+    if (names === undefined) return
+    const { parent, prefix, max } = names
     if (settings.titleMode === 'rename') return renameFolder(session, folder, title, source, marker, names)
 
     // Same title as an existing live link: nothing to do.
@@ -780,12 +820,34 @@ export function apply(ctx, config) {
     await writeJson(markerPath, marker)
   }
 
-  /** Ensure the link for the latest eligible title exists (restart, late folder). */
+  /** Name the folder after the first title and keep the latest title link in sync. */
   const reconcile = async session => {
-    const folder = await locate(session)
+    let folder = await locate(session)
     if (folder === undefined) return
+    let marker = await readJson(join(folder, MARKER))
+    // Initial naming: the first provider summary or user title becomes the real
+    // folder name. Folders created by an older version are migrated the same
+    // way; adopted legacy folders keep their name.
+    if (marker !== undefined && marker.sessionId === String(session.id)
+      && marker.adopted !== true && marker.namedTitle == null) {
+      const first = firstNamingTitle(titleEvents(session))
+      if (first !== undefined) {
+        const names = linkNames(session, folder)
+        if (names !== undefined) {
+          await renameFolder(session, folder, first.title, first.source?.kind, marker, names, true)
+          folder = (await locate(session)) ?? folder
+          marker = (await readJson(join(folder, MARKER))) ?? marker
+        }
+      }
+    }
+    // Initial naming still pending (rename deferred to turn end, or the folder
+    // cannot move): do not add a link for the title that will name the folder.
+    if (marker !== undefined && marker.sessionId === String(session.id)
+      && marker.adopted !== true && marker.namedTitle == null
+      && firstNamingTitle(titleEvents(session)) !== undefined) return
     const { chosen } = eligibleTitle(titleEvents(session), false)
     if (chosen === undefined) return
+    if (marker?.namedTitle === chosen.title) return
     await ensureLink(session, folder, chosen.title, chosen.source?.kind)
   }
 
@@ -796,7 +858,7 @@ export function apply(ctx, config) {
         if (event.type === 'turn/start') activeTurns.add(key)
         else {
           activeTurns.delete(key)
-          if (pendingRenames.has(key) && eligibleSession(session)) enqueue(key, () => reconcile(session))
+          if (eligibleSession(session)) enqueue(key, () => reconcile(session))
         }
         return
       }
@@ -804,12 +866,10 @@ export function apply(ctx, config) {
       const data = event.data
       if (typeof data?.title !== 'string' || !eligibleSession(session)) return
       const kind = data.source?.kind
-      if (kind !== 'user' && !(kind === 'provider' && settings.linkAutoTitles)) return
-      enqueue(session.id, async () => {
-        const folder = await locate(session)
-        // No folder yet: createFolder reconciles the latest title afterwards.
-        if (folder !== undefined) await ensureLink(session, folder, data.title, kind)
-      })
+      // 'fallback' is the clipped first message: it never names the folder or makes a link.
+      if (kind !== 'user' && kind !== 'provider') return
+      // No folder yet: createFolder reconciles the titles afterwards.
+      enqueue(session.id, () => reconcile(session))
     } catch (error) {
       log?.warn?.(`${PLUGIN}: title listener failed: ${errorText(error)}`)
     }

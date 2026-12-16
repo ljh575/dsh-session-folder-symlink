@@ -2,7 +2,7 @@
 
 [English](README.en.md) | **简体中文**
 
-DeepSeek Harness host 插件：每个新会话一个独立文件夹；**会话改名时默认真实文件夹不动，新名称以目录链接（软链接 / junction）出现**；也可配置为直接改名文件夹，链接创建失败时自动回落为改名。兼容 Windows / macOS / Linux。
+DeepSeek Harness host 插件：每个新会话一个独立文件夹；**首条消息之后，会话的第一个标题（自动生成的摘要标题，或手动标题）就是真实目录的名字**；之后再改名时默认真实目录不动，新名称以目录链接（软链接 / junction）出现；也可配置为直接改名文件夹，链接创建失败时自动回落为改名。兼容 Windows / macOS / Linux。
 
 ## 安装
 
@@ -23,10 +23,10 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 
 ```
 <root>/                                          root 默认 = 会话所在工作区
-├── 2026-12-15-0e23ac5a-帮我写一个插件/            ← 真实目录：首条消息时创建（symlink 模式下不改名）
+├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/      ← 真实目录：首条消息时先以 <日期>-<ID前8位>/ 临时创建，第一个标题到达后改名为摘要标题
 │   ├── process/   output/   README.md
-│   └── .session-folder.json                     ← 标记：会话ID、链接列表、改名历史
-└── 2026-12-15-0e23ac5a-会话文件夹重设计 → 真实目录   ← 手动改名生成的链接
+│   └── .session-folder.json                     ← 标记：会话ID、命名标题、链接列表、改名历史
+└── 2026-12-15-0e23ac5a-会话文件夹重设计 → 真实目录   ← 之后再改名生成的链接
 ```
 
 ## 行为
@@ -34,15 +34,17 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 | 场景 | 行为 |
 |---|---|
 | 新建会话 | 不建目录 |
-| 第一条消息 | 模型第一步之前创建 `<日期>-<ID前8位>-<首条消息摘要>/`，并把工作目录切过去（持久化，resume 自动恢复） |
-| 自动生成标题（provider） | 默认不建链接；`linkAutoTitles: true` 时建链接 |
-| 首条消息截断的临时标题（fallback） | 忽略（目录名里已有首条消息摘要） |
-| 手动改名 | 建链接；之后自动标题不再建链接 |
+| 第一条消息 | 模型第一步之前创建临时真实目录 `<日期>-<ID前8位>/` 并把工作目录切过去（不用首条消息的文字命名） |
+| 第一个标题（provider 摘要或手动改名） | 把真实目录改名为 `<linkPrefix><标题>`，工作目录跟着切换；**标题就是真实目录本身，不建同名链接** |
+| 首条消息截断的临时标题（fallback） | 忽略，既不用于命名也不建链接 |
+| 之后的自动生成标题（provider） | 默认不建链接；`linkAutoTitles: true` 时建链接 |
+| 之后的手动改名 | 建链接；之后自动标题不再建链接 |
 | 再次改名 | 默认保留旧链接；`keepPreviousLinks: false` 时删除旧链接（只删仍指向本目录的链接，不跟进目录） |
-| 链接名与真实目录同名 | 不建链接 |
+| 名称与真实目录同名 | 不建链接 |
 | 名称冲突 | 追加 `-2`、`-3`… |
-| 首条消息前就改名 | 目录创建后立即补建链接 |
-| DSH 重启 / resume | 用工作目录中的标记文件找回目录，补建缺失的最新标题链接 |
+| 首条消息前就改名 | 记下标题，目录创建后按它命名真实目录 |
+| DSH 重启 / resume | 用工作目录中的标记文件找回目录，补做命名和缺失的最新标题链接 |
+| 旧版本建的目录（非沿用的旧插件目录） | 下次 resume 或标题事件时按第一个标题改名为真实目录 |
 | 子代理 / 侧边对话 / 已移动工作目录的会话（含 fork）/ 插件启用前已有回复的会话 | 跳过 |
 | 建目录失败 | 记日志，会话留在工作区根目录，不阻塞对话 |
 
@@ -50,8 +52,8 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 
 | 模式 | 行为 |
 |---|---|
-| `symlink`（默认） | 真实目录不动，每个标题在旁边建目录链接 |
-| `rename` | 把真实目录直接改名为 `<linkPrefix><标题>`，并通过 `workingDirectory.set` 把工作目录切到新路径；已有的指向本目录的链接会重新指向新路径 |
+| `symlink`（默认） | 第一个标题成为真实目录名；之后每个标题在旁边建目录链接，真实目录不再改名 |
+| `rename` | 把真实目录改名为 `<linkPrefix><标题>`（第一个标题同样如此），并通过 `workingDirectory.set` 把工作目录切到新路径；已有的指向本目录的链接会重新指向新路径 |
 | `symlink` + `renameFallback: true`（默认） | 链接创建失败（Windows `auto` 下软链接和 junction 都失败）时改为 `rename` 处理 |
 
 改名会等当前轮次结束（`turn/end`）后再执行，避免正在运行的命令丢失目录；改名失败（如 Windows 上目录被占用）会在下一轮结束时重试。
@@ -75,9 +77,8 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
     subfolders: [process, output]
     readme: true
     promptSection: true           # 系统提示注入文件归放说明
-    folderSummaryChars: 36        # 真实目录名中首条消息摘要长度（0 = 不带摘要）
-    linkPrefix: '{date}-{id8}-'   # 链接名前缀模板：{date} {id8} {id} {time} {yyyy} {mm} {dd}；'' = 只用标题
-    maxNameChars: 64              # 链接名总长（含前缀），超长只截断标题
+    linkPrefix: '{date}-{id8}-'   # 名称前缀模板（真实目录名和链接名都用）：{date} {id8} {id} {time} {yyyy} {mm} {dd}；'' = 只用标题
+    maxNameChars: 64              # 名称总长（含前缀），超长只截断标题
     linkAutoTitles: false         # true = 自动生成的标题也建链接（默认只有手动改名建链接）
     keepPreviousLinks: true       # 保留旧链接
     windowsLinkType: auto         # auto | symlink | junction
@@ -97,6 +98,8 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 - junction 不能指向网络路径（UNC / 映射盘）；网络盘上请开启 Windows 开发者模式以使用软链接。
 - 文件夹和链接从不自动删除（`keepPreviousLinks: false` 时替换旧链接除外）。
 - `rename` 模式下真实路径会变化：外部引用旧绝对路径的脚本/快捷方式会失效。
+- 如果会话始终没有自动摘要标题或手动标题，真实目录保持临时名 `<日期>-<ID前8位>`。
+- 沿用的旧插件目录（如 `<日期>-<完整会话ID>`）保持原名不动，不会迁移为标题名。
 
 ## 开发
 

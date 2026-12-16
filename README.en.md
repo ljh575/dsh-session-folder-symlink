@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.md)
 
-A DeepSeek Harness host plugin. Every new conversation gets a private folder, and **a rename keeps the real folder and adds the new name as a directory link (symlink / junction)**. It can also rename the folder itself, and a link that cannot be created falls back to renaming. Works on Windows, macOS and Linux.
+A DeepSeek Harness host plugin. Every new conversation gets a private folder; **after the first message the conversation's first title (the automatically generated summary, or a manual title) becomes the real folder's name**. Later renames keep the real folder and add the new name as a directory link (symlink / junction); configured to rename, the folder itself is renamed, and a link that cannot be created falls back to renaming. Works on Windows, macOS and Linux.
 
 ## Install
 
@@ -25,10 +25,10 @@ Requires DSH `>=0.3.0-rc.2`.
 
 ```
 <root>/                                              root defaults to the session's workspace
-├── 2026-12-15-0e23ac5a-帮我写一个插件/                ← real folder, created on the first message
-│   ├── process/   output/   README.md               (not renamed in symlink mode)
-│   └── .session-folder.json                         ← marker: session id, links, rename history
-└── 2026-12-15-0e23ac5a-会话文件夹重设计 → real folder ← link created by a manual rename
+├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/          ← real folder: created as <date>-<id8>/ on the first message, renamed to the first title
+│   ├── process/   output/   README.md
+│   └── .session-folder.json                         ← marker: session id, naming title, links, rename history
+└── 2026-12-15-0e23ac5a-会话文件夹重设计 → real folder ← link created by a later rename
 ```
 
 ## Behaviour
@@ -36,15 +36,17 @@ Requires DSH `>=0.3.0-rc.2`.
 | Situation | Result |
 |---|---|
 | New conversation | No folder yet |
-| First message | Before the model's first step, creates `<date>-<id8>-<first message summary>/` and switches the working directory there (durable; resume restores it) |
-| Automatic title (provider) | No link by default; creates one with `linkAutoTitles: true` |
-| Truncated first-message title (fallback) | Ignored — the folder name already carries the summary |
-| Manual rename | Creates a link; automatic titles stop creating links afterwards |
+| First message | Before the model's first step, creates a provisional real folder `<date>-<id8>/` and switches the working directory there (the message text is not used for the name) |
+| First title (provider summary or manual rename) | Renames the real folder to `<linkPrefix><title>` and moves the working directory there; **the title is the real directory itself, with no same-named link** |
+| Truncated first-message title (fallback) | Ignored — used neither for naming nor for links |
+| Later automatic titles (provider) | No link by default; creates one with `linkAutoTitles: true` |
+| Later manual rename | Creates a link; automatic titles stop creating links afterwards |
 | Renaming again | Keeps earlier links by default; with `keepPreviousLinks: false` the previous link is removed (only links that still resolve to this folder, never following them) |
-| Link name equals the real folder | No link created |
+| Name equals the real folder | No link created |
 | Name collision | Appends `-2`, `-3`, … |
-| Rename before the first message | Link is created as soon as the folder exists |
-| DSH restart / resume | Finds the folder through its marker in the working directory and repairs the missing link for the latest title |
+| Rename before the first message | Remembered; the folder is named after it once created |
+| DSH restart / resume | Finds the folder through its marker in the working directory, applies the naming and repairs the missing link for the latest title |
+| Folders created by an earlier version (not adopted legacy folders) | Renamed to the first title the next time the session is resumed or gets a title event |
 | Subagent / side conversations / sessions whose working directory moved (including forks) / sessions that already had replies before the plugin loaded | Skipped |
 | Folder creation fails | Logged; the conversation continues in the workspace root |
 
@@ -52,8 +54,8 @@ Requires DSH `>=0.3.0-rc.2`.
 
 | Mode | Behaviour |
 |---|---|
-| `symlink` (default) | The real folder keeps its name; each title adds a directory link next to it |
-| `rename` | The real folder is renamed to `<linkPrefix><title>` and `workingDirectory.set` moves the working directory to the new path; existing links to this folder are re-pointed |
+| `symlink` (default) | The first title names the real folder; each later title adds a directory link next to it |
+| `rename` | The real folder is renamed to `<linkPrefix><title>` (including for the first title) and `workingDirectory.set` moves the working directory to the new path; existing links to this folder are re-pointed |
 | `symlink` + `renameFallback: true` (default) | When a link cannot be created (on Windows `auto`, both symlink and junction failed), the folder is renamed instead |
 
 Renames wait for the running turn to end (`turn/end`) so commands in flight never lose their directory; a failed rename (a busy directory on Windows, for example) is retried at the end of the next turn.
@@ -77,9 +79,8 @@ Override in the profile's own `cordis.patch.yml` layer (an override replaces the
     subfolders: [process, output]
     readme: true
     promptSection: true           # add file-placement guidance to the system prompt
-    folderSummaryChars: 36        # first-message summary in the real folder name (0 = no summary)
-    linkPrefix: '{date}-{id8}-'   # link prefix template: {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
-    maxNameChars: 64              # total link name length including the prefix; only the title is shortened
+    linkPrefix: '{date}-{id8}-'   # name prefix template, used for the real folder and its links: {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
+    maxNameChars: 64              # total name length including the prefix; only the title is shortened
     linkAutoTitles: false         # true = automatic titles also create links (default: manual renames only)
     keepPreviousLinks: true       # keep links of earlier titles
     windowsLinkType: auto         # auto | symlink | junction
@@ -99,6 +100,8 @@ Control characters and `<>:"/\|?*` are removed, whitespace is collapsed, leading
 - A junction cannot target a network path (UNC or mapped drive); enable Windows Developer Mode on network drives to use symlinks.
 - Folders and links are never deleted automatically (except replacing a previous link when `keepPreviousLinks: false`).
 - In `rename` mode the real path changes: scripts and shortcuts that reference an old absolute path break.
+- If a conversation never gets a provider summary or a manual title, the real folder keeps the provisional name `<date>-<id8>`.
+- Adopted legacy folders (for example `<date>-<full session id>`) keep their name and are not migrated to a title.
 
 ## Development
 

@@ -1,6 +1,6 @@
 // node --test test/
 import assert from 'node:assert/strict'
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -9,6 +9,7 @@ import * as plugin from '../index.js'
 const LINK_TYPE = process.env.SFS_LINK_TYPE ?? 'auto'
 const CREATED = Date.parse('2026-12-15T10:00:00')
 const SID = 'session-0e23ac5a-1958-400f-9edc-61ce6d0b48ac'
+const BASE = '2026-12-15-0e23ac5a'
 
 function harness(workspace, config = {}) {
   const handlers = {}
@@ -65,13 +66,33 @@ const settle = () => new Promise(r => setTimeout(r, 150))
 const ws = () => mkdtemp(join(tmpdir(), 'sfs-'))
 const list = async dir => (await readdir(dir)).sort()
 const isLink = async p => (await lstat(p)).isSymbolicLink()
+const readMarker = async folder => JSON.parse(await readFile(join(folder, '.session-folder.json'), 'utf8'))
+async function waitForPath(p, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      await lstat(p)
+      return true
+    } catch {
+      await new Promise(r => setTimeout(r, 25))
+    }
+  }
+  return false
+}
+async function waitUntil(check, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await check()) return true
+    await new Promise(r => setTimeout(r, 25))
+  }
+  return false
+}
 
 test('naming helpers', () => {
   assert.equal(plugin.shortId(SID), '0e23ac5a')
-  assert.equal(plugin.folderName(SID, CREATED, '帮我写一个插件: a/b?', 24), '2026-12-15-0e23ac5a-帮我写一个插件 a b')
-  assert.equal(plugin.folderName(SID, CREATED, '', 24), '2026-12-15-0e23ac5a')
+  assert.equal(plugin.folderName(SID, CREATED), BASE)
   const prefix = plugin.expandPrefix('{date}-{id8}-', SID, CREATED)
-  assert.equal(prefix, '2026-12-15-0e23ac5a-')
+  assert.equal(prefix, BASE + '-')
   const long = plugin.linkName(prefix, 'x'.repeat(200), 64)
   assert.equal(Array.from(long).length, 64)
   assert.ok(long.startsWith(prefix))
@@ -79,109 +100,161 @@ test('naming helpers', () => {
   assert.equal(plugin.linkName('', 'CON', 64), '_CON')
   assert.equal(plugin.expandPrefix('{id8}_<x>', SID, CREATED), '0e23ac5a_x')
   assert.equal(plugin.resolveSettings({}).maxNameChars, 64)
-  assert.equal(plugin.resolveSettings({}).folderSummaryChars, 36)
   assert.equal(plugin.resolveSettings({}).linkAutoTitles, false)
+  assert.equal(plugin.resolveSettings({}).folderSummaryChars, undefined)
 })
 
-test('by default automatic titles create no link, manual renames do', async () => {
+test('first message makes a provisional folder; the first summary title becomes the real folder', async () => {
   const workspace = await ws()
   const h = harness(workspace)
-  await h.firstMessage('hello')
-  await h.title('Auto title', 'provider')
-  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-hello'])
-  await h.title('Manual')
-  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-Manual', '2026-12-15-0e23ac5a-hello'])
-  assert.ok(await isLink(join(workspace, '2026-12-15-0e23ac5a-Manual')))
-})
-
-test('folder on first message, links for auto and user titles, old links kept', async () => {
-  const workspace = await ws()
-  const h = harness(workspace, { linkAutoTitles: true })
   assert.equal(h.cwd.get(SID), undefined, 'no folder before the first message')
   assert.deepEqual(await list(workspace), [])
 
   await h.firstMessage('帮我写一个插件')
-  const folder = h.cwd.get(SID)
-  assert.equal(folder, join(workspace, '2026-12-15-0e23ac5a-帮我写一个插件'))
-  assert.deepEqual(await list(folder), ['.session-folder.json', 'README.md', 'output', 'process'])
-  await writeFile(join(folder, 'output', 'a.txt'), 'hi')
+  const provisional = join(workspace, BASE)
+  assert.equal(h.cwd.get(SID), provisional)
+  assert.deepEqual(await list(workspace), [BASE], 'first-message text is not used in the folder name')
+  assert.deepEqual(await list(provisional), ['.session-folder.json', 'README.md', 'output', 'process'])
+  await writeFile(join(provisional, 'output', 'a.txt'), 'hi')
 
   await h.title('参考 dsh-per-session', 'fallback')
-  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-帮我写一个插件'], 'fallback titles are ignored')
+  assert.deepEqual(await list(workspace), [BASE], 'fallback titles are ignored')
 
-  await h.title('DSH 软链接插件', 'provider')
-  await h.title('会话文件夹重设计')
-  await h.title('Auto after pin', 'provider')
-  assert.deepEqual(await list(workspace), [
-    '2026-12-15-0e23ac5a-DSH 软链接插件',
-    '2026-12-15-0e23ac5a-会话文件夹重设计',
-    '2026-12-15-0e23ac5a-帮我写一个插件',
-  ])
-  const link = join(workspace, '2026-12-15-0e23ac5a-会话文件夹重设计')
+  await h.title('会话文件夹插件支持重命名软链接', 'provider')
+  const named = join(workspace, `${BASE}-会话文件夹插件支持重命名软链接`)
+  assert.deepEqual(await list(workspace), [`${BASE}-会话文件夹插件支持重命名软链接`])
+  assert.equal(h.cwd.get(SID), named)
+  assert.ok(!(await isLink(named)), 'summary title is a real directory, not a link')
+  assert.equal(await readFile(join(named, 'output', 'a.txt'), 'utf8'), 'hi')
+  let marker = await readMarker(named)
+  assert.equal(marker.namedTitle, '会话文件夹插件支持重命名软链接')
+  assert.equal(marker.naming, 'title')
+  assert.equal(marker.links.length, 0)
+
+  await h.title('手工标题')
+  const link = join(workspace, `${BASE}-手工标题`)
   assert.ok(await isLink(link))
-  assert.equal(await realpath(link), await realpath(folder))
+  assert.equal(await realpath(link), await realpath(named), 'later rename links the real folder')
+  assert.equal(h.cwd.get(SID), named, 'working directory stays the real folder')
   assert.equal(await readFile(join(link, 'output', 'a.txt'), 'utf8'), 'hi')
 
-  await h.title('会话文件夹重设计') // idempotent
-  const marker = JSON.parse(await readFile(join(folder, '.session-folder.json'), 'utf8'))
+  await h.title('手工标题') // idempotent
+  marker = await readMarker(named)
   assert.equal(marker.pinned, true)
-  assert.equal(marker.links.length, 2)
+  assert.equal(marker.links.length, 1)
   assert.equal(marker.history.length, 2)
 
-  // Same name as the folder itself: no link.
-  await h.title('帮我写一个插件')
-  assert.equal((await list(workspace)).length, 3)
+  // Renaming back to the folder's own title never makes a link with that name.
+  await h.title('会话文件夹插件支持重命名软链接')
+  assert.deepEqual(await list(workspace), [`${BASE}-会话文件夹插件支持重命名软链接`, `${BASE}-手工标题`])
+})
+
+test('provider updates create links when linkAutoTitles=true, later renames keep old links', async () => {
+  const workspace = await ws()
+  const h = harness(workspace, { linkAutoTitles: true })
+  await h.firstMessage('帮我写一个插件')
+  await h.title('Alpha', 'provider')
+  const named = join(workspace, `${BASE}-Alpha`)
+  assert.ok(!(await isLink(named)))
+  await h.title('Beta', 'provider')
+  const beta = join(workspace, `${BASE}-Beta`)
+  assert.ok(await isLink(beta))
+  assert.equal(await realpath(beta), await realpath(named))
+  assert.equal(h.cwd.get(SID), named)
+
+  await h.title('Gamma')
+  await h.title('Delta')
+  const names = await list(workspace)
+  assert.deepEqual(names, [
+    `${BASE}-Alpha`,
+    `${BASE}-Beta`,
+    `${BASE}-Delta`,
+    `${BASE}-Gamma`,
+  ])
+  assert.ok(await isLink(join(workspace, `${BASE}-Gamma`)))
+  assert.ok(await isLink(join(workspace, `${BASE}-Delta`)))
+  assert.equal(await realpath(join(workspace, `${BASE}-Delta`)), await realpath(named))
+})
+
+test('by default automatic titles after naming create no link, manual renames do', async () => {
+  const workspace = await ws()
+  const h = harness(workspace)
+  await h.firstMessage('hello')
+  await h.title('Auto title', 'provider')
+  assert.deepEqual(await list(workspace), [`${BASE}-Auto title`])
+  assert.ok(!(await isLink(join(workspace, `${BASE}-Auto title`))))
+  await h.title('Auto two', 'provider')
+  assert.deepEqual(await list(workspace), [`${BASE}-Auto title`])
+  await h.title('Manual')
+  assert.deepEqual(await list(workspace), [`${BASE}-Auto title`, `${BASE}-Manual`])
+  assert.ok(await isLink(join(workspace, `${BASE}-Manual`)))
 })
 
 test('keepPreviousLinks=false replaces links without touching the folder', async () => {
   const workspace = await ws()
   const h = harness(workspace, { keepPreviousLinks: false, linkPrefix: '{id8}_' })
   await h.firstMessage('hello')
+  await h.title('First')
+  assert.deepEqual(await list(workspace), ['0e23ac5a_First'])
   const folder = h.cwd.get(SID)
   await writeFile(join(folder, 'output', 'keep.txt'), 'x')
-  await h.title('First')
   await h.title('Second')
-  assert.deepEqual(await list(workspace), ['0e23ac5a_Second', '2026-12-15-0e23ac5a-hello'])
+  await h.title('Third')
+  assert.deepEqual(await list(workspace), ['0e23ac5a_First', '0e23ac5a_Third'])
+  const third = join(workspace, '0e23ac5a_Third')
+  assert.ok(await isLink(third))
+  assert.equal(await realpath(third), await realpath(folder))
   assert.equal(await readFile(join(folder, 'output', 'keep.txt'), 'utf8'), 'x')
 })
 
 test('collision gets -2 and a foreign directory is never touched', async () => {
   const workspace = await ws()
+  await mkdir(join(workspace, `${BASE}-Taken`))
   const h = harness(workspace)
-  await mkdir(join(workspace, '2026-12-15-0e23ac5a-Taken'))
   await h.firstMessage('hi')
   await h.title('Taken')
-  assert.ok(await isLink(join(workspace, '2026-12-15-0e23ac5a-Taken-2')))
-  assert.ok(!(await isLink(join(workspace, '2026-12-15-0e23ac5a-Taken'))))
+  const target = join(workspace, `${BASE}-Taken-2`)
+  assert.ok(!(await isLink(target)), 'renamed real folder, not a link')
+  assert.equal(h.cwd.get(SID), target)
+  assert.ok(!(await isLink(join(workspace, `${BASE}-Taken`))))
+  assert.deepEqual(await list(workspace), [`${BASE}-Taken`, `${BASE}-Taken-2`])
 })
 
-test('rename before the first message is linked once the folder exists', async () => {
+test('rename before the first message is applied when the folder is created', async () => {
   const workspace = await ws()
   const h = harness(workspace)
   await h.title('Early name')
   assert.deepEqual(await list(workspace), [])
   await h.firstMessage('go')
   await settle()
-  assert.ok(await isLink(join(workspace, '2026-12-15-0e23ac5a-Early name')))
+  const named = join(workspace, `${BASE}-Early name`)
+  assert.ok(!(await isLink(named)))
+  assert.equal(h.cwd.get(SID), named)
+  await h.title('Early link')
+  assert.ok(await isLink(join(workspace, `${BASE}-Early link`)))
 })
 
-test('restart reconciles missing links through the marker', async () => {
+test('restart reconciles missing link through the marker', async () => {
   const workspace = await ws()
   const h = harness(workspace)
   await h.firstMessage('go')
-  const folder = h.cwd.get(SID)
+  await h.title('Summary', 'provider')
+  const named = h.cwd.get(SID)
+  assert.equal(named, join(workspace, `${BASE}-Summary`))
   h.dispose()
   // A title accepted while the plugin was not running.
   h.events.push({ type: 'session/title', data: { title: 'Renamed offline', source: { kind: 'user' } } })
   const h2 = harness(workspace)
   h2.events.push(...h.events)
-  h2.cwd.set(SID, folder)
+  h2.cwd.set(SID, named)
   h2.handlers['agent/created']({ agent: { session: h2.s }, source: 'resume' })
-  await settle()
-  assert.ok(await isLink(join(workspace, '2026-12-15-0e23ac5a-Renamed offline')))
+  const link = join(workspace, `${BASE}-Renamed offline`)
+  assert.ok(await waitForPath(link))
+  assert.ok(await isLink(link))
+  assert.equal(await realpath(link), await realpath(named))
 })
 
-test('existing folder named with the session id is reused, not renamed', async () => {
+test('existing adopted folder named with the session id is reused, not renamed', async () => {
   const workspace = await ws()
   const legacy = join(workspace, `2026-12-14-${SID}`)
   await mkdir(legacy)
@@ -191,8 +264,60 @@ test('existing folder named with the session id is reused, not renamed', async (
   await h.firstMessage('ignored')
   assert.equal(h.cwd.get(SID), legacy)
   await h.title('Legacy title')
-  assert.ok(await isLink(join(workspace, '2026-12-15-0e23ac5a-Legacy title')))
+  assert.ok(await isLink(join(workspace, `${BASE}-Legacy title`)))
   assert.ok((await list(legacy)).includes('.session-folder.json'))
+})
+
+test('folders from an earlier version without a title name are migrated to the first title', async () => {
+  const workspace = await ws()
+  const oldName = '2026-12-15-0e23ac5a-old first message text'
+  const oldFolder = join(workspace, oldName)
+  await mkdir(oldFolder)
+  await writeFile(join(oldFolder, '.session-folder.json'), JSON.stringify({
+    plugin: 'session-folder-symlink', version: 2, sessionId: SID, folder: oldName,
+    pinned: true, links: [], history: [],
+  }))
+  const h = harness(workspace)
+  h.cwd.set(SID, oldFolder)
+  h.events.push({ type: 'session/title', data: { title: 'Summary title', source: { kind: 'provider' } } })
+  h.handlers['agent/created']({ agent: { session: h.s }, source: 'resume' })
+  await settle()
+  const named = join(workspace, `${BASE}-Summary title`)
+  assert.deepEqual(await list(workspace), [`${BASE}-Summary title`])
+  assert.equal(h.cwd.get(SID), named)
+  assert.ok(!(await isLink(named)))
+})
+
+test('migrating an earlier renamed folder turns its title link into the real folder', async () => {
+  const workspace = await ws()
+  const oldName = '2026-12-15-0e23ac5a-你能连上并控制这个browser吗'
+  const oldFolder = join(workspace, oldName)
+  await mkdir(oldFolder)
+  const linkName = `${BASE}-BrowserOS-neo-mcp`
+  await plugin.createDirectoryLink(oldFolder, join(workspace, linkName), LINK_TYPE)
+  await writeFile(join(oldFolder, '.session-folder.json'), JSON.stringify({
+    plugin: 'session-folder-symlink', version: 2, sessionId: SID, folder: oldName,
+    pinned: true,
+    links: [{ name: linkName, title: 'BrowserOS-neo-mcp', source: 'user', kind: 'junction', at: '2026-12-15T08:00:00.000Z' }],
+    history: [{ title: 'BrowserOS-neo-mcp', source: 'user', link: linkName, at: '2026-12-15T08:00:00.000Z' }],
+  }))
+  const h = harness(workspace)
+  h.cwd.set(SID, oldFolder)
+  h.events.push({ type: 'session/title', data: { title: 'BrowserOS-neo-mcp', source: { kind: 'user' } } })
+  h.handlers['agent/created']({ agent: { session: h.s }, source: 'resume' })
+  const target = join(workspace, linkName)
+  assert.ok(await waitUntil(async () => {
+    try {
+      return !(await isLink(target)) && (await lstat(target)).isDirectory()
+    } catch {
+      return false
+    }
+  }))
+  assert.deepEqual(await list(workspace), [linkName])
+  assert.equal(h.cwd.get(SID), target)
+  const marker = await readMarker(target)
+  assert.equal(marker.namedTitle, 'BrowserOS-neo-mcp')
+  assert.equal(marker.links.length, 0)
 })
 
 test('skips subagents, historical sessions, and custom root works', async () => {
@@ -207,7 +332,9 @@ test('skips subagents, historical sessions, and custom root works', async () => 
   assert.equal(h.cwd.get('session-old11111'), undefined)
   h.events.length = 0
   await h.firstMessage('rooted')
-  assert.equal(h.cwd.get(SID), join(workspace, 'sessions', '2026-12-15-0e23ac5a-rooted'))
+  assert.equal(h.cwd.get(SID), join(workspace, 'sessions', BASE))
+  await h.title('Rooted title')
+  assert.equal(h.cwd.get(SID), join(workspace, 'sessions', `${BASE}-Rooted title`))
 })
 
 test.after(async () => {})
@@ -221,18 +348,19 @@ test('titleMode=rename renames the folder and moves the working directory', asyn
   const h = harness(workspace, { titleMode: 'rename' })
   await h.firstMessage('hello')
   const first = h.cwd.get(SID)
+  assert.equal(first, join(workspace, BASE))
   await writeFile(join(first, 'output', 'a.txt'), 'hi')
   await h.title('Renamed')
-  const renamed = join(workspace, '2026-12-15-0e23ac5a-Renamed')
-  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-Renamed'])
+  const renamed = join(workspace, `${BASE}-Renamed`)
+  assert.deepEqual(await list(workspace), [`${BASE}-Renamed`])
   assert.equal(h.cwd.get(SID), renamed)
   assert.ok(!(await isLink(renamed)))
   assert.equal(await readFile(join(renamed, 'output', 'a.txt'), 'utf8'), 'hi')
   await h.title('Second')
-  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-Second'])
-  const marker = JSON.parse(await readFile(join(workspace, '2026-12-15-0e23ac5a-Second', '.session-folder.json'), 'utf8'))
-  assert.equal(marker.folder, '2026-12-15-0e23ac5a-Second')
-  assert.equal(marker.history.at(-1).from, '2026-12-15-0e23ac5a-Renamed')
+  assert.deepEqual(await list(workspace), [`${BASE}-Second`])
+  const marker = await readMarker(join(workspace, `${BASE}-Second`))
+  assert.equal(marker.folder, `${BASE}-Second`)
+  assert.equal(marker.history.at(-1).from, `${BASE}-Renamed`)
 })
 
 test('symlink failure falls back to renaming; renameFallback=false does not', async () => {
@@ -242,29 +370,37 @@ test('symlink failure falls back to renaming; renameFallback=false does not', as
     const workspace = await ws()
     const h = harness(workspace)
     await h.firstMessage('hello')
+    await h.title('First')
+    assert.equal(h.cwd.get(SID), join(workspace, `${BASE}-First`))
     await h.title('Fallback')
-    assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-Fallback'])
-    assert.equal(h.cwd.get(SID), join(workspace, '2026-12-15-0e23ac5a-Fallback'))
+    const fallback = join(workspace, `${BASE}-Fallback`)
+    assert.deepEqual(await list(workspace), [`${BASE}-Fallback`])
+    assert.equal(h.cwd.get(SID), fallback)
+    assert.ok(!(await isLink(fallback)))
 
     const workspace2 = await ws()
     const h2 = harness(workspace2, { renameFallback: false })
     await h2.firstMessage('hello')
+    await h2.title('First')
     await h2.title('No fallback')
-    assert.deepEqual(await list(workspace2), ['2026-12-15-0e23ac5a-hello'])
+    assert.deepEqual(await list(workspace2), [`${BASE}-First`])
     assert.ok(h2.logs.some(line => line.startsWith('WARN')))
   } finally {
     plugin.testing.createLink = original
   }
 })
 
-test('renames wait for the running turn to end', async () => {
+test('first-title rename waits for the running turn to end', async () => {
   const workspace = await ws()
-  const h = harness(workspace, { titleMode: 'rename' })
+  const h = harness(workspace)
   await h.turn('turn/start')
   await h.firstMessage('hello')
-  await h.title('Later')
-  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-hello'])
+  assert.equal(h.cwd.get(SID), join(workspace, BASE))
+  await h.title('Later', 'provider')
+  assert.deepEqual(await list(workspace), [BASE])
   await h.turn('turn/end')
-  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-Later'])
-  assert.equal(h.cwd.get(SID), join(workspace, '2026-12-15-0e23ac5a-Later'))
+  const named = join(workspace, `${BASE}-Later`)
+  assert.deepEqual(await list(workspace), [`${BASE}-Later`])
+  assert.equal(h.cwd.get(SID), named)
+  assert.ok(!(await isLink(named)))
 })

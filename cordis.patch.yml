@@ -10,13 +10,12 @@
 #       subfolders: [process, output]
 #       readme: true
 #       promptSection: true
-#       folderSummaryChars: 36        # first-message summary in the real folder name (0 = none)
-#       linkPrefix: '{date}-{id8}-'   # {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
-#       maxNameChars: 64              # link name length including the prefix
-#       linkAutoTitles: false         # true = automatic titles also create links (default: manual renames only)
+#       linkPrefix: '{date}-{id8}-'   # name prefix for the real folder and links: {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
+#       maxNameChars: 64              # name length including the prefix
+#       linkAutoTitles: false         # true = automatic titles after the first also create links (default: later manual renames only)
 #       keepPreviousLinks: true       # keep links of earlier titles
 #       windowsLinkType: auto         # auto (symlink, fallback junction) | symlink | junction
-#       titleMode: symlink            # symlink = add a directory link per title | rename = rename the folder itself
+#       titleMode: symlink            # first title names the real folder; symlink = later titles add links | rename = rename the folder itself
 #       renameFallback: true          # symlink mode: rename the folder when a link cannot be created
 - insert:
     - id: session-folder-symlink

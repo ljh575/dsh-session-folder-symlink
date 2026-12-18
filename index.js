@@ -45,9 +45,18 @@
  * folder is found again through its marker file in the session's current
  * working directory and missing title links are reconciled.
  *
+ * Ordinary fork sessions (header.isSeeded with no side/subagent origin) get
+ * their own real folder named <linkPrefix with the fork id>fork-<source
+ * id8>-<inherited title> under the same root, with a marker owned by the
+ * fork id; the source session's folder is left untouched. The source id8 is
+ * read from the marker of the source folder inherited as the fork's working
+ * directory (the segment is omitted when no such folder exists). Later
+ * renames of the fork follow the same title rules (symlink by default,
+ * rename under titleMode=rename).
+ *
  * Skipped: subagent and side sessions, sessions whose working directory was
- * already moved (forks inherit theirs), sessions that already had a model
- * reply before the plugin saw them, and sessions without an absolute cwd.
+ * already moved, sessions that already had a model reply before the plugin
+ * saw them, and sessions without an absolute cwd.
  *
  * @module dsh-session-folder-symlink
  */
@@ -76,7 +85,7 @@ const DEFAULTS = Object.freeze({
   readme: true,
   promptSection: true,
   linkPrefix: '{date}-{id8}-',
-  maxNameChars: 64,
+  maxNameChars: 96,
   linkAutoTitles: false,
   keepPreviousLinks: true,
   windowsLinkType: 'auto',
@@ -338,6 +347,28 @@ function firstNamingTitle(titles) {
   return titles.find(data => data.source?.kind === 'provider' || data.source?.kind === 'user')
 }
 
+/** Latest title event of any kind (fallback, provider, or user): the title a fork inherits. */
+function latestAnyTitle(titles) {
+  let chosen = ''
+  for (const data of titles) {
+    if (typeof data.title === 'string' && data.title.trim() !== '') chosen = data.title
+  }
+  return chosen
+}
+
+/** Text of the first human message in a session log, used when a fork has no title yet. */
+function firstMessageTextFromSession(session) {
+  try {
+    for (const event of session?.snapshotEvents?.() ?? []) {
+      if (event?.type !== 'user/message') continue
+      if (event.data?.source?.kind !== 'user') continue
+      const text = messageText(event.data)
+      if (text !== '') return text
+    }
+  } catch {}
+  return ''
+}
+
 // --------------------------------------------------------------- filesystem
 
 async function isDirectory(path) {
@@ -526,12 +557,30 @@ export function apply(ctx, config) {
     return typeof header.cwd === 'string' && isAbsolute(header.cwd)
   }
 
+  /** Ordinary fork child: seeded with an inherited history prefix and no side/subagent origin. */
+  const isForkSession = session => {
+    const header = session?.header
+    return header?.isSeeded === true && (header.origin === undefined || header.origin === null)
+  }
+
   const currentDirectory = session => {
     try {
       return ctx.workingDirectory.get(session)
     } catch {
       return undefined
     }
+  }
+
+  /** Source session id of a fork, read from the marker of the folder inherited as its working directory. */
+  const forkSourceSessionId = async session => {
+    const inherited = currentDirectory(session)
+    if (typeof inherited !== 'string' || !isAbsolute(inherited)) return undefined
+    if (inherited === session.header?.cwd) return undefined
+    const marker = await readJson(join(inherited, MARKER))
+    if (marker === undefined) return undefined
+    const sourceId = marker.sessionId
+    if (typeof sourceId !== 'string' || sourceId === '' || sourceId === String(session.id)) return undefined
+    return sourceId
   }
 
   const agentFor = session => {
@@ -625,6 +674,79 @@ export function apply(ctx, config) {
     await reconcile(session)
   }
 
+  /**
+   * Give a fork its own real folder: <linkPrefix with the fork id>fork-<source id8>-<original title>
+   * (source id8 from the inherited source folder marker; omitted when unavailable).
+   * The marker's namedTitle is the inherited title so it never becomes a link or
+   * renames the folder back; later renames follow the normal title rules.
+   */
+  const createForkFolder = async (agent, session, signal) => {
+    const header = session.header
+    const root = expandRoot(settings.root, header.cwd)
+    await mkdir(root, { recursive: true })
+    const titles = titleEvents(session)
+    const rawTitle = latestAnyTitle(titles) || fallbackTitle(firstMessageTextFromSession(session))
+    const originalTitle = rawTitle === '' ? 'fork' : rawTitle
+    const sourceId = await forkSourceSessionId(session)
+    const sourceId8 = sourceId === undefined ? '' : shortId(sourceId)
+    const titlePart = [
+      'fork',
+      ...(sourceId8 === '' ? [] : [sourceId8]),
+      ...(rawTitle === '' ? [] : [rawTitle]),
+    ].join('-')
+    const prefix = expandPrefix(settings.linkPrefix, session.id, header.createdAt)
+    let max = settings.maxNameChars
+    if (IS_WINDOWS) max = Math.min(max, WINDOWS_PATH_BUDGET - charLength(root) - 1)
+    let base = max >= 8 ? linkName(prefix, titlePart, max) : ''
+    if (base === '') base = folderName(session.id, header.createdAt)
+    let folder
+    for (let index = 1; index <= 50 && folder === undefined; index++) {
+      const candidate = join(root, index === 1 ? base : `${base}-${index}`)
+      const info = await lstatOrUndefined(candidate)
+      if (info === undefined) folder = candidate
+      else if (info.isDirectory() && (await readJson(join(candidate, MARKER)))?.sessionId === String(session.id)) folder = candidate
+    }
+    if (folder === undefined) throw new Error(`no free fork folder name for "${base}" in ${root}`)
+    await mkdir(folder, { recursive: true })
+    for (const sub of settings.subfolders) await mkdir(join(folder, sub), { recursive: true })
+    if (settings.readme) {
+      try {
+        await writeFile(join(folder, 'README.md'), readmeText(basename(folder), settings), { flag: 'wx' })
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error
+      }
+    }
+    if ((await readJson(join(folder, MARKER))) === undefined) {
+      const at = new Date().toISOString()
+      await writeJson(join(folder, MARKER), {
+        plugin: PLUGIN,
+        version: MARKER_VERSION,
+        sessionId: String(session.id),
+        folder: basename(folder),
+        createdAt: at,
+        pinned: false,
+        naming: 'title',
+        namedTitle: originalTitle,
+        forked: true,
+        forkTitle: originalTitle,
+        forkSourceId: sourceId ?? null,
+        links: [],
+        history: [{ title: originalTitle, source: 'fork', renamed: basename(folder), at }],
+      })
+    }
+    if (signal?.aborted || disposed) return
+    await ctx.workingDirectory.set(agent, folder, signal)
+    folders.set(String(session.id), folder)
+    log?.info?.(`${PLUGIN}: fork session "${session.id}" -> ${folder}`)
+  }
+
+  /** Ensure a fork session owns its folder; idempotent on resume. */
+  const ensureForkFolder = async (agent, session, signal) => {
+    if (!eligibleSession(session) || !isForkSession(session)) return
+    if (await locate(session) !== undefined) return
+    await createForkFolder(agent, session, signal)
+  }
+
   ctx.on('agent/pre-step', async (payload, next) => {
     const agent = payload?.agent
     const session = agent?.session
@@ -633,6 +755,9 @@ export function apply(ctx, config) {
     if (key !== undefined && !decided.has(key)) {
       decided.add(key)
       try {
+        if (isForkSession(session)) {
+          await enqueue(key, () => ensureForkFolder(agent, session, payload.signal))
+        }
         if (eligibleSession(session)
           && currentDirectory(session) === session.header.cwd
           && !hadModelReply(session)) {
@@ -940,10 +1065,20 @@ export function apply(ctx, config) {
   })
 
   ctx.on('agent/created', payload => {
-    const session = payload?.agent?.session
-    if (session !== undefined) agents.set(String(session.id), payload.agent)
+    const agent = payload?.agent
+    const session = agent?.session
+    if (session !== undefined) agents.set(String(session.id), agent)
+    if (!eligibleSession(session)) return
+    if (isForkSession(session)) {
+      // A fork gets its own folder under its new id; resumed forks already have it.
+      enqueue(session.id, async () => {
+        await ensureForkFolder(agent, session, payload?.signal)
+        await reconcile(session)
+      })
+      return
+    }
     // Restarted or resumed sessions: re-find the folder and repair links in the background.
-    if (payload?.source === 'resume' && eligibleSession(session)) {
+    if (payload?.source === 'resume') {
       enqueue(session.id, () => reconcile(session))
     }
   })

@@ -11,12 +11,13 @@
 #       readme: true
 #       promptSection: true
 #       linkPrefix: '{date}-{id8}-'   # name prefix for the real folder and links: {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
-#       maxNameChars: 64              # name length including the prefix
+#       maxNameChars: 96              # name length including the prefix
 #       linkAutoTitles: false         # true = automatic titles after the first also create links (default: later manual renames only)
 #       keepPreviousLinks: true       # keep links of earlier titles
 #       windowsLinkType: auto         # auto (symlink, fallback junction) | symlink | junction
 #       titleMode: symlink            # first title names the real folder; symlink = later titles add links | rename = rename the folder itself
 #       renameFallback: true          # symlink mode: rename the folder when a link cannot be created
+#       # Forks get their own folder: <linkPrefix with the fork id>fork-<source id8>-<inherited title>
 - insert:
     - id: session-folder-symlink
       name: 'dsh-session-folder-symlink'

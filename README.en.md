@@ -28,7 +28,8 @@ Requires DSH `>=0.3.0-rc.2`.
 ├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/          ← real folder: created as <linkPrefix><clipped first message> on the first message, renamed to the summary title
 │   ├── process/   output/   README.md
 │   └── .session-folder.json                         ← marker: session id, naming title, links, rename history
-└── 2026-12-15-0e23ac5a-会话文件夹重设计 → real folder ← link created by a later rename
+├── 2026-12-15-0e23ac5a-会话文件夹重设计 → real folder ← link created by a later rename
+└── 2026-12-18-a1b2c3d4-fork-0e23ac5a-会话文件夹支持软链接/ ← a fork's own real folder (new id + source id8 + inherited title)
 ```
 
 ## Behaviour
@@ -48,7 +49,9 @@ Requires DSH `>=0.3.0-rc.2`.
 | Rename before the first message | Remembered; the folder is named after it once created |
 | DSH restart / resume | Finds the folder through its marker in the working directory, applies the naming and repairs the missing link for the latest title |
 | Folders created by an earlier version (not adopted legacy folders) | On the next resume or title event: renamed to the first title if one exists, otherwise to DSH's fallback title first (for example the bare `<date>-<id8>` placeholder left by v1.1.0) |
-| Subagent / side conversations / sessions whose working directory moved (including forks) / sessions that already had replies before the plugin loaded | Skipped |
+| Ordinary fork (header.isSeeded, not side/subagent) | A fork has its own new session id: the plugin creates its own real folder `<linkPrefix with the fork id>fork-<source id8>-<inherited title>` (with the default prefix: `<date>-<new id8>-fork-<source id8>-<inherited title>`; the source id8 comes from the marker of the source folder the fork inherited as its working directory, omitted when the source is not managed) and switches the fork's working directory there; the marker belongs to the fork id, and the source folder and links are untouched |
+| Renaming a fork later | Same link rules as any session: the real fork folder (`...-fork-<source id8>-<original title>`) keeps its name and a `<linkPrefix><new title>` link is created next to it; `titleMode: rename` or the link-failure fallback renames the real folder as usual |
+| Subagent / side conversations (`origin: side`) / sessions whose working directory was moved / sessions that already had replies before the plugin loaded | Skipped |
 | Folder creation fails | Logged; the conversation continues in the workspace root |
 
 ## Title handling (`titleMode`)
@@ -81,7 +84,7 @@ Override in the profile's own `cordis.patch.yml` layer (an override replaces the
     readme: true
     promptSection: true           # add file-placement guidance to the system prompt
     linkPrefix: '{date}-{id8}-'   # name prefix template, used for the real folder and its links: {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
-    maxNameChars: 64              # total name length including the prefix; only the title is shortened
+    maxNameChars: 96              # total name length including the prefix; only the title is shortened
     linkAutoTitles: false         # true = automatic titles also create links (default: manual renames only)
     keepPreviousLinks: true       # keep links of earlier titles
     windowsLinkType: auto         # auto | symlink | junction

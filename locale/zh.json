@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "会话文件夹（标题软链接）",
-    "description": "每个新会话在发出第一条消息时创建真实目录 <root>/<日期>-<ID前8位>-<首条消息截断>/（含 process/ 与 output/，截断规则同 DSH fallback 标题：前 5 个词、最多 40 字节；无文字消息用 <日期>-<ID前8位>），并把工作目录切过去；会话的第一个标题（自动生成的摘要标题或手动标题）到达后，真实目录改名为 <日期>-<ID前8位>-<标题>，标题就是真实目录本身而不建链接；若一直没有摘要标题则保留 fallback 名。之后手动改名默认以目录链接出现（titleMode 默认 symlink；设为 rename 则继续改名文件夹，工作目录随之切换），链接失败时默认改名回落（renameFallback），旧链接默认保留（keepPreviousLinks）。后续自动标题默认不建链接（linkAutoTitles）。前缀模板 linkPrefix 可自定义，名称最长 maxNameChars 默认 64。macOS / Linux 使用相对软链接；Windows 优先目录软链接，无权限时改用 NTFS 目录联接（junction）。配置项：enabled、root、subfolders、readme、promptSection、linkPrefix、maxNameChars、linkAutoTitles、keepPreviousLinks、windowsLinkType、titleMode、renameFallback。请只启用一个会话文件夹类插件。"
+    "description": "每个新会话自动创建独立文件夹并切换工作目录：先以首条消息截断命名，摘要标题生成后改名；之后改名以目录链接指向真实目录，也可配置为直接改名。普通 fork 会话也拥有独立目录。支持 Windows / macOS / Linux。"
   }
 }

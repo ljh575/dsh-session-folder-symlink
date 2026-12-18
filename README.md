@@ -26,7 +26,8 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 ├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/      ← 真实目录：首条消息时先以 <linkPrefix><首条消息截断> 创建，摘要标题到达后改名为摘要标题
 │   ├── process/   output/   README.md
 │   └── .session-folder.json                     ← 标记：会话ID、命名标题、链接列表、改名历史
-└── 2026-12-15-0e23ac5a-会话文件夹重设计 → 真实目录   ← 之后再改名生成的链接
+├── 2026-12-15-0e23ac5a-会话文件夹重设计 → 真实目录   ← 之后再改名生成的链接
+└── 2026-12-18-a1b2c3d4-fork-0e23ac5a-会话文件夹支持软链接/   ← fork 会话自己的真实目录（新 id + 原 id 前8位 + 原标题）
 ```
 
 ## 行为
@@ -46,7 +47,9 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 | 首条消息前就改名 | 记下标题，目录创建后按它命名真实目录 |
 | DSH 重启 / resume | 用工作目录中的标记文件找回目录，补做命名和缺失的最新标题链接 |
 | 旧版本建的目录（非沿用的旧插件目录） | 下次 resume 或标题事件时：有首个标题则改名为标题，否则先改为 DSH 的 fallback 标题（例如 v1.1.0 留下的 `<日期>-<ID前8位>` 占位目录） |
-| 子代理 / 侧边对话 / 已移动工作目录的会话（含 fork）/ 插件启用前已有回复的会话 | 跳过 |
+| 普通 fork 会话（`header.isSeeded`，非 side/子代理） | fork 是新 id：为它创建独立真实目录 `<linkPrefix（用 fork 新 id 展开）>fork-<原id前8位>-<原标题>`（默认前缀下即 `<日期>-<新id前8位>-fork-<原id前8位>-<原标题>`；原 id 前8位取自 fork 继承的源会话文件夹里的 marker；源会话未被管理时省略该段），把 fork 的工作目录切过去，marker 归 fork 自己的 id；源会话目录和链接不受影响 |
+| fork 会话之后改名 | 与普通会话相同的 symlink 规则：真实目录（`...-fork-<原id前8位>-<原标题>`）不动，在旁边创建 `<linkPrefix><新标题>` 链接；`titleMode: rename` 或链接失败回落时相应改真实目录名 |
+| 子代理 / 侧边对话（`origin: side`） / 已移动工作目录的会话 / 插件启用前已有回复的会话 | 跳过 |
 | 建目录失败 | 记日志，会话留在工作区根目录，不阻塞对话 |
 
 ## 标题处理模式（`titleMode`）
@@ -79,7 +82,7 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
     readme: true
     promptSection: true           # 系统提示注入文件归放说明
     linkPrefix: '{date}-{id8}-'   # 名称前缀模板（真实目录名和链接名都用）：{date} {id8} {id} {time} {yyyy} {mm} {dd}；'' = 只用标题
-    maxNameChars: 64              # 名称总长（含前缀），超长只截断标题
+    maxNameChars: 96              # 名称总长（含前缀），超长只截断标题
     linkAutoTitles: false         # true = 自动生成的标题也建链接（默认只有手动改名建链接）
     keepPreviousLinks: true       # 保留旧链接
     windowsLinkType: auto         # auto | symlink | junction

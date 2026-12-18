@@ -1,18 +1,23 @@
 /**
  * dsh-session-folder-symlink — a DeepSeek Harness host plugin.
  *
- * Real folder: created on the first message under a provisional name
+ * Real folder: created on the first message under a fallback name built from
+ * the linkPrefix and the clipped first message (DSH's fallback title: first 5
+ * whitespace words within 40 UTF-8 bytes):
  *
- *   <root>/<YYYY-MM-DD>-<id8>/
+ *   <root>/<linkPrefix expanded><clipped first message>/
  *     process/  output/  README.md  .session-folder.json
  *
- * and renamed to the first conversation title — the summary title produced
- * for the first message, or a manual title — as soon as one exists:
+ * (a message without text leaves <root>/<YYYY-MM-DD>-<id8>/). It is renamed
+ * to the first conversation title — the summary title produced for the first
+ * message, or a manual title — as soon as one exists:
  *
  *   <root>/<linkPrefix expanded><first title>/
  *
  * That first title is the real directory itself; it never gets a link of its
- * own. The first-message text is not used for the folder name. Later titles:
+ * own. If no summary or manual title ever appears, the folder keeps the
+ * fallback name. A folder left as the bare <date>-<id8> name by an earlier
+ * version is renamed to the DSH fallback title on resume. Later titles:
  *
  *   symlink (default): <root>/<linkPrefix expanded><new title> -> <real folder>
  *                      the real folder keeps the first title's name.
@@ -178,6 +183,13 @@ export function shortId(sessionId) {
   return raw.slice(0, 8) || 'session'
 }
 
+/** Control and invisible characters that must not appear in a title. */
+const CONTROL_CHARACTERS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/gu
+const DIRECTIONAL_CONTROL = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/gu
+/** DSH's default session-title fallback caps: first 5 words within 40 UTF-8 bytes. */
+const FALLBACK_MAX_WORDS = 5
+const FALLBACK_MAX_BYTES = 40
+
 /** Clean free text into a name fragment valid on Windows, macOS and Linux. */
 export function cleanText(raw) {
   return String(raw ?? '')
@@ -185,6 +197,31 @@ export function cleanText(raw) {
     .replace(UNSAFE, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** Cut text to at most `maxBytes` UTF-8 bytes without splitting a code point. */
+function truncateUtf8(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  let used = 0
+  let output = ''
+  for (const ch of text) {
+    const bytes = Buffer.byteLength(ch, 'utf8')
+    if (used + bytes > maxBytes) break
+    output += ch
+    used += bytes
+  }
+  return output
+}
+
+/** Mirrors DSH's fallback title: the first 5 whitespace words of the first message, at most 40 UTF-8 bytes. */
+export function fallbackTitle(text) {
+  const cleaned = String(text ?? '')
+    .replace(CONTROL_CHARACTERS, '')
+    .replace(DIRECTIONAL_CONTROL, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  const words = cleaned.split(' ').filter(Boolean).slice(0, FALLBACK_MAX_WORDS)
+  return truncateUtf8(words.join(' '), FALLBACK_MAX_BYTES).trimEnd()
 }
 
 /** Clip by code points so surrogate pairs are never split. */
@@ -285,6 +322,15 @@ function titleEvents(session) {
   } catch {
     return []
   }
+}
+
+/** Latest DSH fallback title (the clipped first message), if any. */
+function latestFallbackTitle(titles) {
+  let chosen
+  for (const data of titles) {
+    if (data.source?.kind === 'fallback' && typeof data.title === 'string' && data.title.trim() !== '') chosen = data.title
+  }
+  return chosen
 }
 
 /** First title that may name the real folder: a provider summary or a user title. */
@@ -529,11 +575,17 @@ export function apply(ctx, config) {
 
   // ------------------------------------------------------- folder creation
 
-  const createFolder = async (agent, session, signal) => {
+  const createFolder = async (agent, session, messages, signal) => {
     const header = session.header
     const root = expandRoot(settings.root, header.cwd)
     await mkdir(root, { recursive: true })
-    const base = folderName(session.id, header.createdAt)
+    // Initial real folder name: <linkPrefix><first message clipped like DSH's
+    // fallback title>. When the summary title arrives the folder is renamed.
+    const prefix = expandPrefix(settings.linkPrefix, session.id, header.createdAt)
+    let max = settings.maxNameChars
+    if (IS_WINDOWS) max = Math.min(max, WINDOWS_PATH_BUDGET - charLength(root) - 1)
+    const fallback = max >= 8 ? linkName(prefix, fallbackTitle(firstText(messages)), max) : ''
+    const base = fallback !== '' ? fallback : folderName(session.id, header.createdAt)
     let folder
     for (let index = 1; index <= 50 && folder === undefined; index++) {
       const candidate = join(root, index === 1 ? base : `${base}-${index}`)
@@ -584,7 +636,7 @@ export function apply(ctx, config) {
         if (eligibleSession(session)
           && currentDirectory(session) === session.header.cwd
           && !hadModelReply(session)) {
-          await enqueue(key, () => createFolder(agent, session, payload.signal))
+          await enqueue(key, () => createFolder(agent, session, payload.messages, payload.signal))
         }
       } catch (error) {
         // Never block the conversation: it continues in the workspace.
@@ -825,18 +877,30 @@ export function apply(ctx, config) {
     let folder = await locate(session)
     if (folder === undefined) return
     let marker = await readJson(join(folder, MARKER))
+    const titles = titleEvents(session)
     // Initial naming: the first provider summary or user title becomes the real
-    // folder name. Folders created by an older version are migrated the same
-    // way; adopted legacy folders keep their name.
+    // folder name. Until then the folder keeps the fallback name built from the
+    // clipped first message; folders created by an older version are migrated
+    // to the DSH fallback title the same way. Adopted legacy folders keep their name.
     if (marker !== undefined && marker.sessionId === String(session.id)
       && marker.adopted !== true && marker.namedTitle == null) {
-      const first = firstNamingTitle(titleEvents(session))
+      const first = firstNamingTitle(titles)
+      const names = linkNames(session, folder)
       if (first !== undefined) {
-        const names = linkNames(session, folder)
         if (names !== undefined) {
           await renameFolder(session, folder, first.title, first.source?.kind, marker, names, true)
           folder = (await locate(session)) ?? folder
           marker = (await readJson(join(folder, MARKER))) ?? marker
+        }
+      } else {
+        const fallbackText = latestFallbackTitle(titles)
+        if (fallbackText !== undefined && names !== undefined) {
+          const targetName = linkName(names.prefix, fallbackText, names.max)
+          if (targetName !== '' && !sameName(targetName, basename(folder))) {
+            await renameFolder(session, folder, fallbackText, 'fallback', marker, names)
+            folder = (await locate(session)) ?? folder
+            marker = (await readJson(join(folder, MARKER))) ?? marker
+          }
         }
       }
     }
@@ -844,8 +908,8 @@ export function apply(ctx, config) {
     // cannot move): do not add a link for the title that will name the folder.
     if (marker !== undefined && marker.sessionId === String(session.id)
       && marker.adopted !== true && marker.namedTitle == null
-      && firstNamingTitle(titleEvents(session)) !== undefined) return
-    const { chosen } = eligibleTitle(titleEvents(session), false)
+      && firstNamingTitle(titles) !== undefined) return
+    const { chosen } = eligibleTitle(titles, false)
     if (chosen === undefined) return
     if (marker?.namedTitle === chosen.title) return
     await ensureLink(session, folder, chosen.title, chosen.source?.kind)
@@ -866,8 +930,8 @@ export function apply(ctx, config) {
       const data = event.data
       if (typeof data?.title !== 'string' || !eligibleSession(session)) return
       const kind = data.source?.kind
-      // 'fallback' is the clipped first message: it never names the folder or makes a link.
-      if (kind !== 'user' && kind !== 'provider') return
+      // 'fallback' never makes a link, but may refresh the folder's fallback name.
+      if (kind !== 'user' && kind !== 'provider' && kind !== 'fallback') return
       // No folder yet: createFolder reconciles the titles afterwards.
       enqueue(session.id, () => reconcile(session))
     } catch (error) {

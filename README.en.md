@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.md)
 
-A DeepSeek Harness host plugin. Every new conversation gets a private folder; **after the first message the conversation's first title (the automatically generated summary, or a manual title) becomes the real folder's name**. Later renames keep the real folder and add the new name as a directory link (symlink / junction); configured to rename, the folder itself is renamed, and a link that cannot be created falls back to renaming. Works on Windows, macOS and Linux.
+A DeepSeek Harness host plugin. Every new conversation gets a private folder: on the first message it is created as `<linkPrefix><clipped first message>` (matching DSH's fallback title: the first 5 whitespace words within 40 UTF-8 bytes), then **renamed once the conversation's first title (the automatically generated summary, or a manual title) exists**. If no such title ever appears the folder keeps the fallback name. Later renames keep the real folder and add the new name as a directory link (symlink / junction); configured to rename, the folder itself is renamed, and a link that cannot be created falls back to renaming. Works on Windows, macOS and Linux.
 
 ## Install
 
@@ -25,7 +25,7 @@ Requires DSH `>=0.3.0-rc.2`.
 
 ```
 <root>/                                              root defaults to the session's workspace
-├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/          ← real folder: created as <date>-<id8>/ on the first message, renamed to the first title
+├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/          ← real folder: created as <linkPrefix><clipped first message> on the first message, renamed to the summary title
 │   ├── process/   output/   README.md
 │   └── .session-folder.json                         ← marker: session id, naming title, links, rename history
 └── 2026-12-15-0e23ac5a-会话文件夹重设计 → real folder ← link created by a later rename
@@ -36,9 +36,10 @@ Requires DSH `>=0.3.0-rc.2`.
 | Situation | Result |
 |---|---|
 | New conversation | No folder yet |
-| First message | Before the model's first step, creates a provisional real folder `<date>-<id8>/` and switches the working directory there (the message text is not used for the name) |
+| First message | Before the model's first step, creates the real folder `<linkPrefix><clipped first message>` (first 5 whitespace words within 40 UTF-8 bytes, matching DSH's fallback title) and switches the working directory there; a message without text uses `<date>-<id8>/` |
 | First title (provider summary or manual rename) | Renames the real folder to `<linkPrefix><title>` and moves the working directory there; **the title is the real directory itself, with no same-named link** |
-| Truncated first-message title (fallback) | Ignored — used neither for naming nor for links |
+| Truncated first-message title (fallback) | Used as the initial folder name (a DSH fallback title that differs from the initial name refreshes it); never creates a link |
+| No summary or manual title ever arrives | The real folder keeps the fallback name |
 | Later automatic titles (provider) | No link by default; creates one with `linkAutoTitles: true` |
 | Later manual rename | Creates a link; automatic titles stop creating links afterwards |
 | Renaming again | Keeps earlier links by default; with `keepPreviousLinks: false` the previous link is removed (only links that still resolve to this folder, never following them) |
@@ -46,7 +47,7 @@ Requires DSH `>=0.3.0-rc.2`.
 | Name collision | Appends `-2`, `-3`, … |
 | Rename before the first message | Remembered; the folder is named after it once created |
 | DSH restart / resume | Finds the folder through its marker in the working directory, applies the naming and repairs the missing link for the latest title |
-| Folders created by an earlier version (not adopted legacy folders) | Renamed to the first title the next time the session is resumed or gets a title event |
+| Folders created by an earlier version (not adopted legacy folders) | On the next resume or title event: renamed to the first title if one exists, otherwise to DSH's fallback title first (for example the bare `<date>-<id8>` placeholder left by v1.1.0) |
 | Subagent / side conversations / sessions whose working directory moved (including forks) / sessions that already had replies before the plugin loaded | Skipped |
 | Folder creation fails | Logged; the conversation continues in the workspace root |
 
@@ -92,6 +93,20 @@ Override in the profile's own `cordis.patch.yml` layer (an override replaces the
 
 Control characters and `<>:"/\|?*` are removed, whitespace is collapsed, leading and trailing dots and spaces are trimmed, Windows reserved names (CON, NUL, COM1, …) get a `_` prefix, and names are clipped by code point so emoji are never split. On Windows a full link path over 240 characters shortens the title further.
 
+## Troubleshooting: no summary title?
+
+If a session folder stays at its fallback name (`<linkPrefix><clipped first message>`) instead of a summary title, DSH's title model call probably produced no provider title (only the fallback title exists; the plugin logs nothing and keeps the fallback folder name). A common cause is enabling the optional experimental bundle `@deepseek-ai/dsh-experimental-session-titles-bundle`: its `optional-session-title-all-prompts` plugin defaults to `maxOutputTokens: 64`, and a truncated response (`finish = max-tokens`) makes title generation fail silently. The base first-prompt title provider uses 4096. Raise the cap in the profile's `cordis.patch.yml`:
+
+```yaml
+- id: optional-session-title-all-prompts
+  config:
+    targetWords: 5
+    targetCjkCharacters: 10
+    maxInputBytes: 4096
+    maxOutputTokens: 1024
+    timeoutMs: 60000
+```
+
 ## Limitations
 
 - Do not enable another session-folder plugin at the same time.
@@ -100,7 +115,7 @@ Control characters and `<>:"/\|?*` are removed, whitespace is collapsed, leading
 - A junction cannot target a network path (UNC or mapped drive); enable Windows Developer Mode on network drives to use symlinks.
 - Folders and links are never deleted automatically (except replacing a previous link when `keepPreviousLinks: false`).
 - In `rename` mode the real path changes: scripts and shortcuts that reference an old absolute path break.
-- If a conversation never gets a provider summary or a manual title, the real folder keeps the provisional name `<date>-<id8>`.
+- If a conversation never gets a provider summary or a manual title, the real folder keeps the fallback name `<linkPrefix><clipped first message>` (or `<date>-<id8>` when the message has no text).
 - Adopted legacy folders (for example `<date>-<full session id>`) keep their name and are not migrated to a title.
 
 ## Development

@@ -2,7 +2,7 @@
 
 [English](README.en.md) | **简体中文**
 
-DeepSeek Harness host 插件：每个新会话一个独立文件夹；**首条消息之后，会话的第一个标题（自动生成的摘要标题，或手动标题）就是真实目录的名字**；之后再改名时默认真实目录不动，新名称以目录链接（软链接 / junction）出现；也可配置为直接改名文件夹，链接创建失败时自动回落为改名。兼容 Windows / macOS / Linux。
+DeepSeek Harness host 插件：每个新会话一个独立文件夹。首条消息时先以 `<linkPrefix><首条消息截断>`（与 DSH 的 fallback 标题一致：前 5 个词、最多 40 字节）创建真实目录并切工作目录；会话的第一个标题（自动生成的摘要标题，或手动标题）到达后，真实目录改名为 `<linkPrefix><标题>`；之后再改名时默认真实目录不动，新名称以目录链接（软链接 / junction）出现；也可配置为直接改名文件夹，链接创建失败时自动回落为改名。兼容 Windows / macOS / Linux。
 
 ## 安装
 
@@ -23,7 +23,7 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 
 ```
 <root>/                                          root 默认 = 会话所在工作区
-├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/      ← 真实目录：首条消息时先以 <日期>-<ID前8位>/ 临时创建，第一个标题到达后改名为摘要标题
+├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/      ← 真实目录：首条消息时先以 <linkPrefix><首条消息截断> 创建，摘要标题到达后改名为摘要标题
 │   ├── process/   output/   README.md
 │   └── .session-folder.json                     ← 标记：会话ID、命名标题、链接列表、改名历史
 └── 2026-12-15-0e23ac5a-会话文件夹重设计 → 真实目录   ← 之后再改名生成的链接
@@ -34,9 +34,10 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 | 场景 | 行为 |
 |---|---|
 | 新建会话 | 不建目录 |
-| 第一条消息 | 模型第一步之前创建临时真实目录 `<日期>-<ID前8位>/` 并把工作目录切过去（不用首条消息的文字命名） |
+| 第一条消息 | 模型第一步之前创建真实目录 `<linkPrefix><首条消息截断>`（前 5 个词、最多 40 字节，与 DSH 的 fallback 标题一致）并把工作目录切过去；首条消息没有文字时用 `<日期>-<ID前8位>/` |
 | 第一个标题（provider 摘要或手动改名） | 把真实目录改名为 `<linkPrefix><标题>`，工作目录跟着切换；**标题就是真实目录本身，不建同名链接** |
-| 首条消息截断的临时标题（fallback） | 忽略，既不用于命名也不建链接 |
+| 首条消息截断的 fallback 标题 | 用作初始目录名（DSH 的 fallback 标题若与初始名不同会刷新为它）；不建链接 |
+| 一直没有摘要或手动标题 | 真实目录保留 fallback 名称（不再只有占位前缀） |
 | 之后的自动生成标题（provider） | 默认不建链接；`linkAutoTitles: true` 时建链接 |
 | 之后的手动改名 | 建链接；之后自动标题不再建链接 |
 | 再次改名 | 默认保留旧链接；`keepPreviousLinks: false` 时删除旧链接（只删仍指向本目录的链接，不跟进目录） |
@@ -44,7 +45,7 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 | 名称冲突 | 追加 `-2`、`-3`… |
 | 首条消息前就改名 | 记下标题，目录创建后按它命名真实目录 |
 | DSH 重启 / resume | 用工作目录中的标记文件找回目录，补做命名和缺失的最新标题链接 |
-| 旧版本建的目录（非沿用的旧插件目录） | 下次 resume 或标题事件时按第一个标题改名为真实目录 |
+| 旧版本建的目录（非沿用的旧插件目录） | 下次 resume 或标题事件时：有首个标题则改名为标题，否则先改为 DSH 的 fallback 标题（例如 v1.1.0 留下的 `<日期>-<ID前8位>` 占位目录） |
 | 子代理 / 侧边对话 / 已移动工作目录的会话（含 fork）/ 插件启用前已有回复的会话 | 跳过 |
 | 建目录失败 | 记日志，会话留在工作区根目录，不阻塞对话 |
 
@@ -90,6 +91,20 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 
 去掉控制字符和 `<>:"/\|?*`，合并空白，去首尾点和空格，Windows 保留名（CON、NUL、COM1…）加 `_` 前缀，按字符截断不拆 emoji。Windows 上链接完整路径超过 240 字符时进一步截短标题。
 
+## 排查：摘要标题没有生成
+
+如果会话目录停留在 fallback 名称（`<linkPrefix><首条消息截断>`）而不是摘要标题，可能是 DSH 的标题模型调用没有产出 provider 标题（此时只有 fallback 标题，插件不会报错，目录保留 fallback 名称）。常见原因是启用了可选实验 bundle `@deepseek-ai/dsh-experimental-session-titles-bundle`：它的 `optional-session-title-all-prompts` 默认 `maxOutputTokens: 64` 偏小，输出被截断（`finish = max-tokens`）时标题生成静默失败。DSH 基础自带的 first-prompt 标题提供者默认是 4096。可在 profile 的 `cordis.patch.yml` 里提高上限：
+
+```yaml
+- id: optional-session-title-all-prompts
+  config:
+    targetWords: 5
+    targetCjkCharacters: 10
+    maxInputBytes: 4096
+    maxOutputTokens: 1024
+    timeoutMs: 60000
+```
+
 ## 限制
 
 - 请不要同时启用其他会话文件夹类插件。
@@ -98,7 +113,7 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 - junction 不能指向网络路径（UNC / 映射盘）；网络盘上请开启 Windows 开发者模式以使用软链接。
 - 文件夹和链接从不自动删除（`keepPreviousLinks: false` 时替换旧链接除外）。
 - `rename` 模式下真实路径会变化：外部引用旧绝对路径的脚本/快捷方式会失效。
-- 如果会话始终没有自动摘要标题或手动标题，真实目录保持临时名 `<日期>-<ID前8位>`。
+- 如果会话始终没有自动摘要标题或手动标题，真实目录保留 fallback 名 `<linkPrefix><首条消息截断>`（消息没有文字时为 `<日期>-<ID前8位>`）。
 - 沿用的旧插件目录（如 `<日期>-<完整会话ID>`）保持原名不动，不会迁移为标题名。
 
 ## 开发

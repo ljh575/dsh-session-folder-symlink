@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-folder-symlink",
-  "version": "1.1.0",
-  "description": "One private real folder per new DeepSeek Harness conversation, named after the conversation's first title (summary); later renames become directory links (symlink/junction) or rename the folder itself, on Windows, macOS and Linux.",
+  "version": "1.1.1",
+  "description": "One private real folder per new DeepSeek Harness conversation, started from the clipped first message (DSH fallback title) and renamed to the first conversation title (summary); later renames become directory links (symlink/junction) or rename the folder itself, on Windows, macOS and Linux.",
   "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "workspace", "sessions", "symlink"],
   "license": "MIT",
   "author": "ljh575",

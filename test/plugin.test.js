@@ -66,6 +66,14 @@ const settle = () => new Promise(r => setTimeout(r, 250))
 const ws = () => mkdtemp(join(tmpdir(), 'sfs-'))
 const list = async dir => (await readdir(dir)).sort()
 const isLink = async p => (await lstat(p)).isSymbolicLink()
+const exists = async p => {
+  try {
+    await lstat(p)
+    return true
+  } catch {
+    return false
+  }
+}
 const readMarker = async folder => JSON.parse(await readFile(join(folder, '.session-folder.json'), 'utf8'))
 async function waitForMarker(folder, predicate = () => true, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs
@@ -118,6 +126,12 @@ test('naming helpers', () => {
   assert.equal(plugin.fallbackTitle('  hello\n  world  '), 'hello world')
   assert.equal(plugin.fallbackTitle(''), '')
   assert.equal(plugin.fallbackTitle('中'.repeat(30)), '中'.repeat(13))
+  assert.equal(plugin.isForkAutoTitle('Test (1)', 'Test'), true)
+  assert.equal(plugin.isForkAutoTitle('Test （2）', 'Test'), true)
+  assert.equal(plugin.isForkAutoTitle('Test (2)', 'Test (1)'), true)
+  assert.equal(plugin.isForkAutoTitle('Test (1)', 'Test (1)'), false)
+  assert.equal(plugin.isForkAutoTitle('Test copy', 'Test'), false)
+  assert.equal(plugin.isForkAutoTitle('Other (1)', 'Test'), false)
 })
 
 test('first message folder uses the clipped first message; the first summary title renames the real folder', async () => {
@@ -599,4 +613,106 @@ test('a fork without a managed source folder omits the source id segment', async
   await h.firstMessage('continue', fork)
   assert.equal(h.cwd.get(FORK_ID), join(workspace, `${FORK_PREFIX}fork-Original title`))
   assert.deepEqual(await list(workspace), [`${FORK_PREFIX}fork-Original title`])
+})
+
+test('the automatic fork disambiguation title "Test (1)" creates no link; a real rename does', async () => {
+  const workspace = await ws()
+  const sourceName = `${BASE}-Test`
+  const sourceFolder = await makeManagedSource(workspace, sourceName)
+  const h = harness(workspace)
+  const fork = h.session(FORK_ID, { isSeeded: true })
+  h.cwd.set(FORK_ID, sourceFolder)
+  h.events.push({ type: 'session/title', data: { title: 'Test', source: { kind: 'provider' } } })
+  h.handlers['agent/created']({ agent: { session: fork }, source: 'startup' })
+  const folderName = `${FORK_PREFIX}fork-0e23ac5a-Test`
+  const folder = join(workspace, folderName)
+  assert.ok(await waitUntil(() => h.cwd.get(FORK_ID) === folder))
+
+  // DSH's sessions.fork({increaseTitle: true}) immediately renames the fork child to "Test (1)" with source kind "user".
+  await h.title('Test (1)', 'user', fork)
+  assert.deepEqual(await list(workspace), [sourceName, folderName].sort())
+  assert.ok(!(await list(workspace)).includes(`${FORK_PREFIX}Test (1)`))
+  let marker = await waitForMarker(folder, m => m.forked === true)
+  assert.equal(marker.links.length, 0)
+  assert.equal(marker.pinned, false)
+
+  await h.title('New name', 'user', fork)
+  const link = join(workspace, `${FORK_PREFIX}New name`)
+  assert.ok(await isLink(link))
+  assert.equal(await realpath(link), await realpath(folder))
+  marker = await waitForMarker(folder, m => m.links.length === 1 && m.pinned === true)
+  assert.equal(marker.links[0].title, 'New name')
+})
+
+test('resuming a fork removes a stale automatic "Test (1)" link and keeps the real folder', async () => {
+  const workspace = await ws()
+  const sourceName = `${BASE}-Test`
+  await makeManagedSource(workspace, sourceName)
+  const folderName = `${FORK_PREFIX}fork-0e23ac5a-Test`
+  const linkName = `${FORK_PREFIX}Test (1)`
+  const folder = join(workspace, folderName)
+  await mkdir(folder)
+  await writeFile(join(folder, '.session-folder.json'), JSON.stringify({
+    plugin: 'session-folder-symlink', version: 2, sessionId: FORK_ID, folder: folderName,
+    createdAt: '2026-12-25T02:32:11.743Z', pinned: true, naming: 'title', namedTitle: 'Test',
+    forked: true, forkTitle: 'Test', forkSourceId: SID,
+    links: [{ name: linkName, title: 'Test (1)', source: 'user', kind: 'junction', at: '2026-12-25T02:32:11.925Z' }],
+    history: [
+      { title: 'Test', source: 'fork', renamed: folderName, at: '2026-12-25T02:32:11.743Z' },
+      { title: 'Test (1)', source: 'user', link: linkName, at: '2026-12-25T02:32:11.925Z' },
+    ],
+    current: linkName,
+  }))
+  await plugin.createDirectoryLink(folder, join(workspace, linkName), LINK_TYPE)
+
+  const h = harness(workspace)
+  h.cwd.set(FORK_ID, folder)
+  h.events.push({ type: 'session/title', data: { title: 'Test', source: { kind: 'provider' } } })
+  h.events.push({ type: 'session/title', data: { title: 'Test (1)', source: { kind: 'user' } } })
+  const fork = h.session(FORK_ID, { isSeeded: true })
+  h.handlers['agent/created']({ agent: { session: fork }, source: 'resume' })
+  const linkPath = join(workspace, linkName)
+  assert.ok(await waitUntil(async () => !(await exists(linkPath))))
+  assert.deepEqual(await list(workspace), [sourceName, folderName].sort())
+  const marker = await waitForMarker(folder, m => m.links.length === 0 && m.pinned === false)
+  assert.equal(marker.history.some(entry => entry.source === 'user'), false)
+  assert.equal(marker.current, folderName)
+  assert.equal(h.cwd.get(FORK_ID), folder)
+  assert.ok(await exists(folder))
+})
+
+test('a case-only title change updates the real folder casing', async () => {
+  const workspace = await ws()
+  const h = harness(workspace)
+  await h.firstMessage('test')
+  const lower = join(workspace, `${BASE}-test`)
+  assert.ok(await waitUntil(() => h.cwd.get(SID) === lower))
+  await h.title('Test', 'provider')
+  const upper = join(workspace, `${BASE}-Test`)
+  assert.ok(await waitUntil(() => h.cwd.get(SID) === upper))
+  assert.deepEqual(await list(workspace), [`${BASE}-Test`])
+  const marker = await waitForMarker(upper, m => m.folder === `${BASE}-Test` && m.namedTitle === 'Test')
+  assert.equal(marker.history.at(-1).from, `${BASE}-test`)
+})
+
+test('resuming aligns an existing lowercase folder with its title casing', async () => {
+  const workspace = await ws()
+  const lowerName = `${BASE}-test`
+  const lowerFolder = join(workspace, lowerName)
+  await mkdir(lowerFolder)
+  await writeFile(join(lowerFolder, '.session-folder.json'), JSON.stringify({
+    plugin: 'session-folder-symlink', version: 2, sessionId: SID, folder: lowerName,
+    createdAt: '2026-12-15T02:00:00.000Z', pinned: false, naming: 'title', namedTitle: 'Test', links: [], history: [],
+  }))
+  const h = harness(workspace)
+  h.cwd.set(SID, lowerFolder)
+  h.events.push({ type: 'session/title', data: { title: 'Test', source: { kind: 'provider' } } })
+  h.handlers['agent/created']({ agent: { session: h.s }, source: 'resume' })
+  const upperName = `${BASE}-Test`
+  const upperFolder = join(workspace, upperName)
+  assert.ok(await waitUntil(() => h.cwd.get(SID) === upperFolder))
+  assert.deepEqual(await list(workspace), [upperName])
+  const marker = await waitForMarker(upperFolder, m => m.folder === upperName)
+  assert.equal(marker.history.at(-1).source, 'case')
+  assert.equal(marker.history.at(-1).from, lowerName)
 })

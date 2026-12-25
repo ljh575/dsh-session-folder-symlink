@@ -45,12 +45,13 @@ Requires DSH `>=0.3.0-rc.2`.
 | Later manual rename | Creates a link; automatic titles stop creating links afterwards |
 | Renaming again | Keeps earlier links by default; with `keepPreviousLinks: false` the previous link is removed (only links that still resolve to this folder, never following them) |
 | Name equals the real folder | No link created |
+| Case-only title change | On Windows / macOS the real folder's casing is really updated (for example `...-test` → `...-Test`); resume / turn end aligns an older folder name to the casing of the marker title |
 | Name collision | Appends `-2`, `-3`, … |
 | Rename before the first message | Remembered; the folder is named after it once created |
 | DSH restart / resume | Finds the folder through its marker in the working directory, applies the naming and repairs the missing link for the latest title |
 | Folders created by an earlier version (not adopted legacy folders) | On the next resume or title event: renamed to the first title if one exists, otherwise to DSH's fallback title first (for example the bare `<date>-<id8>` placeholder left by v1.1.0) |
 | Ordinary fork (header.isSeeded, not side/subagent) | A fork has its own new session id: the plugin creates its own real folder `<linkPrefix with the fork id>fork-<source id8>-<inherited title>` (with the default prefix: `<date>-<new id8>-fork-<source id8>-<inherited title>`; the source id8 comes from the marker of the source folder the fork inherited as its working directory, omitted when the source is not managed) and switches the fork's working directory there; the marker belongs to the fork id, and the source folder and links are untouched |
-| Renaming a fork later | Same link rules as any session: the real fork folder (`...-fork-<source id8>-<original title>`) keeps its name and a `<linkPrefix><new title>` link is created next to it; `titleMode: rename` or the link-failure fallback renames the real folder as usual |
+| Renaming a fork later | Same link rules as any session: the real fork folder (`...-fork-<source id8>-<original title>`) keeps its name and a `<linkPrefix><new title>` link is created next to it; `titleMode: rename` or the link-failure fallback renames the real folder as usual. The automatic disambiguation title DSH appends right after forking (`<original title> (1)` / `（2）`) creates no link; links of that shape left by an earlier version are removed when the fork session is resumed (only links that still point to the fork's real folder) |
 | Subagent / side conversations (`origin: side`) / sessions whose working directory was moved / sessions that already had replies before the plugin loaded | Skipped |
 | Folder creation fails | Logged; the conversation continues in the workspace root |
 

@@ -278,6 +278,15 @@ function sameName(left, right) {
   return CASE_INSENSITIVE_FS ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
+/** True when `title` is the automatic ` (N)` / `（N）` disambiguation DSH gives a fork child. */
+export function isForkAutoTitle(title, forkTitle) {
+  if (typeof title !== 'string' || typeof forkTitle !== 'string' || title === '' || title === forkTitle) return false
+  const numbered = /^(.*?)[\s]?[（(](\d+)[）)]\s*$/u.test(title)
+  if (!numbered) return false
+  const base = value => value.replace(/\s*[（(]\d+[）)]\s*$/u, '').trimEnd()
+  return base(title) === base(forkTitle)
+}
+
 function pathKey(path) {
   const absolute = resolve(path)
   return CASE_INSENSITIVE_FS ? absolute.toLowerCase() : absolute
@@ -430,6 +439,24 @@ export async function removeLink(linkPath) {
     }
     throw error
   }
+}
+
+/** Rename a real folder; on case-insensitive filesystems a case-only change goes through a temporary name. */
+async function renameRealFolder(oldPath, newPath) {
+  if (CASE_INSENSITIVE_FS && oldPath !== newPath && pathKey(oldPath) === pathKey(newPath)) {
+    const temp = join(dirname(oldPath), `.${basename(oldPath)}.__case_${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`)
+    await rename(oldPath, temp)
+    try {
+      await rename(temp, newPath)
+    } catch (error) {
+      try {
+        await rename(temp, oldPath)
+      } catch {}
+      throw error
+    }
+    return
+  }
+  await rename(oldPath, newPath)
 }
 
 /** Create a directory link; returns 'symlink' or 'junction'. */
@@ -773,11 +800,12 @@ export function apply(ctx, config) {
 
   // ------------------------------------------------------------ title links
 
-  /** Latest title that should own a link, honoring the user pin. */
-  const eligibleTitle = (titles, pinnedAlready) => {
+  /** Latest title that should own a link, honoring the user pin and an optional ignore filter. */
+  const eligibleTitle = (titles, pinnedAlready, ignore = undefined) => {
     let pinned = pinnedAlready
     let chosen
     for (const data of titles) {
+      if (ignore !== undefined && ignore(data)) continue
       const kind = data.source?.kind
       if (kind === 'user') {
         pinned = true
@@ -815,7 +843,8 @@ export function apply(ctx, config) {
     for (let index = 1; index <= 50 && target === undefined; index++) {
       const name = linkName(prefix, title, max, index === 1 ? '' : `-${index}`)
       if (name === '') return
-      if (sameName(name, basename(folder))) {
+      const currentBase = basename(folder)
+      if (name === currentBase) {
         pendingRenames.delete(key)
         if (initial) {
           marker.naming = 'title'
@@ -824,6 +853,11 @@ export function apply(ctx, config) {
         if (source === 'user') marker.pinned = true
         await writeJson(markerPath, marker)
         return
+      }
+      if (sameName(name, currentBase)) {
+        // Case-only rename of the same folder (Windows / macOS default filesystems).
+        target = { name, path: join(parent, name) }
+        break
       }
       const candidate = join(parent, name)
       const info = await lstatOrUndefined(candidate)
@@ -847,7 +881,7 @@ export function apply(ctx, config) {
     }
 
     try {
-      await rename(folder, target.path)
+      await renameRealFolder(folder, target.path)
     } catch (error) {
       pendingRenames.add(key)
       throw error
@@ -855,7 +889,7 @@ export function apply(ctx, config) {
     try {
       await ctx.workingDirectory.set(agent, target.path)
     } catch (error) {
-      await rename(target.path, folder)
+      await renameRealFolder(target.path, folder)
       throw error
     }
     folders.set(key, target.path)
@@ -997,11 +1031,101 @@ export function apply(ctx, config) {
     await writeJson(markerPath, marker)
   }
 
+  /** Fix a title-based real folder whose casing differs from its expected title. */
+  const alignFolderCase = async (session, folder, marker) => {
+    if (marker === undefined || marker.adopted === true || marker.sessionId !== String(session.id)) return folder
+    const names = linkNames(session, folder)
+    if (names === undefined) return folder
+    let expected = ''
+    if (marker.forked === true) {
+      const src8 = typeof marker.forkSourceId === 'string' && marker.forkSourceId !== '' ? shortId(marker.forkSourceId) : ''
+      const forkTitle = typeof marker.forkTitle === 'string' && marker.forkTitle !== 'fork' ? marker.forkTitle : ''
+      const part = ['fork', ...(src8 === '' ? [] : [src8]), ...(forkTitle === '' ? [] : [forkTitle])].join('-')
+      expected = linkName(names.prefix, part, names.max)
+    } else if (typeof marker.namedTitle === 'string' && marker.namedTitle !== '') {
+      expected = linkName(names.prefix, marker.namedTitle, names.max)
+    }
+    if (expected === '' || expected === basename(folder) || expected.toLowerCase() !== basename(folder).toLowerCase()) return folder
+    const key = String(session.id)
+    const agent = agentFor(session)
+    if (agent === undefined || activeTurns.has(key)) {
+      pendingRenames.add(key)
+      return folder
+    }
+    const current = currentDirectory(session)
+    if (typeof current !== 'string' || pathKey(current) !== pathKey(folder)) return folder
+    const targetPath = join(dirname(folder), expected)
+    await renameRealFolder(folder, targetPath)
+    try {
+      await ctx.workingDirectory.set(agent, targetPath)
+    } catch (error) {
+      await renameRealFolder(targetPath, folder)
+      throw error
+    }
+    folders.set(key, targetPath)
+    pendingRenames.delete(key)
+    marker.folder = expected
+    const history = Array.isArray(marker.history) ? marker.history.slice(-49) : []
+    history.push({ source: 'case', renamed: expected, from: basename(folder), at: new Date().toISOString() })
+    marker.history = history
+    await writeJson(join(targetPath, MARKER), marker)
+    log?.info?.(`${PLUGIN}: case-corrected ${folder} -> ${targetPath}`)
+    return targetPath
+  }
+
+  /** Drop links created for DSH's automatic fork disambiguation title ("<title> (N)"). */
+  const cleanupForkAutoLinks = async (folder, marker) => {
+    if (marker === undefined || marker.forked !== true || typeof marker.forkTitle !== 'string' || marker.forkTitle === '') return marker
+    const forkTitle = marker.forkTitle
+    const links = Array.isArray(marker.links) ? marker.links : []
+    const kept = []
+    let changed = false
+    for (const link of links) {
+      if (typeof link?.title === 'string' && isForkAutoTitle(link.title, forkTitle)) {
+        const linkPath = join(dirname(folder), link.name)
+        if (await linkPointsTo(linkPath, folder)) {
+          try {
+            await removeLink(linkPath)
+            log?.info?.(`${PLUGIN}: removed automatic fork title link ${linkPath}`)
+          } catch (error) {
+            log?.warn?.(`${PLUGIN}: could not remove automatic fork title link ${linkPath}: ${errorText(error)}`)
+            kept.push(link)
+            continue
+          }
+        }
+        changed = true
+        continue
+      }
+      kept.push(link)
+    }
+    const history = Array.isArray(marker.history) ? marker.history : []
+    const keptHistory = history.filter(entry => !(entry?.source === 'user' && typeof entry.title === 'string' && isForkAutoTitle(entry.title, forkTitle)))
+    if (keptHistory.length !== history.length) changed = true
+    if (!changed) return marker
+    marker.links = kept
+    marker.history = keptHistory
+    const realUser = kept.some(link => link.source === 'user') || keptHistory.some(entry => entry.source === 'user')
+    if (!realUser) marker.pinned = false
+    if (!kept.some(link => link.name === marker.current)) {
+      marker.current = kept.length > 0 ? kept[kept.length - 1].name : basename(folder)
+    }
+    await writeJson(join(folder, MARKER), marker)
+    return marker
+  }
+
   /** Name the folder after the first title and keep the latest title link in sync. */
   const reconcile = async session => {
     let folder = await locate(session)
     if (folder === undefined) return
     let marker = await readJson(join(folder, MARKER))
+    if (marker !== undefined && marker.sessionId === String(session.id) && marker.adopted !== true) {
+      const aligned = await alignFolderCase(session, folder, marker)
+      if (aligned !== folder) {
+        folder = aligned
+        marker = (await readJson(join(folder, MARKER))) ?? marker
+      }
+    }
+    marker = await cleanupForkAutoLinks(folder, marker)
     const titles = titleEvents(session)
     // Initial naming: the first provider summary or user title becomes the real
     // folder name. Until then the folder keeps the fallback name built from the
@@ -1034,7 +1158,11 @@ export function apply(ctx, config) {
     if (marker !== undefined && marker.sessionId === String(session.id)
       && marker.adopted !== true && marker.namedTitle == null
       && firstNamingTitle(titles) !== undefined) return
-    const { chosen } = eligibleTitle(titles, false)
+    const forkAutoFilter = marker !== undefined && marker.forked === true && marker.pinned !== true
+      && !(Array.isArray(marker.links) && marker.links.length > 0) && typeof marker.forkTitle === 'string'
+      ? data => data?.source?.kind === 'user' && isForkAutoTitle(data.title, marker.forkTitle)
+      : undefined
+    const { chosen } = eligibleTitle(titles, false, forkAutoFilter)
     if (chosen === undefined) return
     if (marker?.namedTitle === chosen.title) return
     await ensureLink(session, folder, chosen.title, chosen.source?.kind)

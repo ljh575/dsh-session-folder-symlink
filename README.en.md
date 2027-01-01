@@ -25,11 +25,11 @@ Requires DSH `>=0.3.0-rc.2`.
 
 ```
 <root>/                                              root defaults to the session's workspace
-├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/          ← real folder: created as <linkPrefix><clipped first message> on the first message, renamed to the summary title
+├── 20261215-0e23ac5a-会话文件夹支持软链接/           ← real folder: created as <linkPrefix><clipped first message> on the first message, renamed to the summary title
 │   ├── process/   output/   README.md
 │   └── .session-folder.json                         ← marker: session id, naming title, links, rename history
-├── 2026-12-15-0e23ac5a-会话文件夹重设计 → real folder ← link created by a later rename
-└── 2026-12-18-a1b2c3d4-fork-0e23ac5a-会话文件夹支持软链接/ ← a fork's own real folder (new id + source id8 + inherited title)
+├── 20261215-0e23ac5a-会话文件夹重设计 → real folder  ← link created by a later rename
+└── 20261218-a1b2c3d4-fork-0e23ac5a-会话文件夹支持软链接/ ← a fork's own real folder (new id + source id8 + inherited title)
 ```
 
 ## Behaviour
@@ -84,7 +84,8 @@ Override in the profile's own `cordis.patch.yml` layer (an override replaces the
     subfolders: [process, output]
     readme: true
     promptSection: true           # add file-placement guidance to the system prompt
-    linkPrefix: '{date}-{id8}-'   # name prefix template, used for the real folder and its links: {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
+    linkPrefix: '{date}-{id8}-'   # name prefix template, used for the real folder and its links: {date} {date:FORMAT} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
+    dateFormat: 'YYYYMMDD'        # format for {date}: YYYY YY MM DD HH mm ss; other characters are kept verbatim
     maxNameChars: 96              # total name length including the prefix; only the title is shortened
     linkAutoTitles: false         # true = automatic titles also create links (default: manual renames only)
     keepPreviousLinks: true       # keep links of earlier titles
@@ -92,6 +93,8 @@ Override in the profile's own `cordis.patch.yml` layer (an override replaces the
     titleMode: symlink            # symlink = directory links | rename = rename the folder itself
     renameFallback: true          # symlink mode: rename the folder when a link cannot be created
 ```
+
+`{date}` expands with `dateFormat` (default `YYYYMMDD`, e.g. `20261219`); override it inline with `{date:YYYY-MM-DD_HHmmss}` in `linkPrefix`. The time comes from the session's creation time (a fork uses its own creation time) in local time; characters invalid in file names are still removed by the name cleanup.
 
 ## Name cleanup
 

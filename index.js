@@ -85,6 +85,7 @@ const DEFAULTS = Object.freeze({
   readme: true,
   promptSection: true,
   linkPrefix: '{date}-{id8}-',
+  dateFormat: 'YYYYMMDD',
   maxNameChars: 96,
   linkAutoTitles: false,
   keepPreviousLinks: true,
@@ -130,7 +131,8 @@ export const Config = Schema
     subfolders: Schema.array(Schema.string()).default([...DEFAULTS.subfolders]).description('Subfolders created in every session folder.'),
     readme: Schema.boolean().default(DEFAULTS.readme).description('Write a README.md stub into each session folder.'),
     promptSection: Schema.boolean().default(DEFAULTS.promptSection).description('Tell the model where to keep files.'),
-    linkPrefix: Schema.string().default(DEFAULTS.linkPrefix).description('Link-name prefix template: {date} {id8} {id} {time} {yyyy} {mm} {dd}. Empty = title only.'),
+    linkPrefix: Schema.string().default(DEFAULTS.linkPrefix).description('Link-name prefix template: {date} {date:FORMAT} {id8} {id} {time} {yyyy} {mm} {dd}. Empty = title only.'),
+    dateFormat: Schema.string().default(DEFAULTS.dateFormat).description('Format for {date}: YYYY YY MM DD HH mm ss and literal characters; default YYYYMMDD.'),
     maxNameChars: Schema.natural().min(16).max(200).default(DEFAULTS.maxNameChars).description('Maximum link-name length including the prefix.'),
     linkAutoTitles: Schema.boolean().default(DEFAULTS.linkAutoTitles).description('Also create links for automatically generated titles (off = only manual renames create links).'),
     keepPreviousLinks: Schema.boolean().default(DEFAULTS.keepPreviousLinks).description('Keep the links of earlier titles.'),
@@ -165,6 +167,7 @@ export function resolveSettings(config) {
     readme: asBoolean(config?.readme, DEFAULTS.readme),
     promptSection: asBoolean(config?.promptSection, DEFAULTS.promptSection),
     linkPrefix: asString(config?.linkPrefix, DEFAULTS.linkPrefix),
+    dateFormat: asString(config?.dateFormat, DEFAULTS.dateFormat),
     maxNameChars: asInt(config?.maxNameChars, 16, 200, DEFAULTS.maxNameChars),
     linkAutoTitles: asBoolean(config?.linkAutoTitles, DEFAULTS.linkAutoTitles),
     keepPreviousLinks: asBoolean(config?.keepPreviousLinks, DEFAULTS.keepPreviousLinks),
@@ -183,7 +186,22 @@ function dateParts(epochMs) {
   const yyyy = String(d.getFullYear())
   const mm = pad(d.getMonth() + 1)
   const dd = pad(d.getDate())
-  return { yyyy, mm, dd, date: `${yyyy}-${mm}-${dd}`, time: `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}` }
+  return { yyyy, mm, dd, time: `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}` }
+}
+
+/** Format a timestamp's local date/time: YYYY YY MM DD HH mm ss, other characters copied verbatim. */
+export function formatDate(epochMs, format = DEFAULTS.dateFormat) {
+  const d = new Date(Number.isFinite(epochMs) ? epochMs : Date.now())
+  const values = {
+    YYYY: String(d.getFullYear()),
+    YY: pad(d.getFullYear() % 100),
+    MM: pad(d.getMonth() + 1),
+    DD: pad(d.getDate()),
+    HH: pad(d.getHours()),
+    mm: pad(d.getMinutes()),
+    ss: pad(d.getSeconds()),
+  }
+  return String(format ?? '').replace(/YYYY|YY|MM|DD|HH|mm|ss/g, token => values[token])
 }
 
 /** First 8 alphanumerics of the session id, without the `session-` prefix. */
@@ -249,17 +267,19 @@ function finishName(name) {
   return text
 }
 
-export function expandPrefix(template, sessionId, createdAt) {
+export function expandPrefix(template, sessionId, createdAt, dateFormat = DEFAULTS.dateFormat) {
   const parts = dateParts(createdAt)
   const values = { ...parts, id8: shortId(sessionId), id: String(sessionId ?? '') }
-  const expanded = String(template ?? '').replace(/\{(date|time|yyyy|mm|dd|id8|id)\}/g, (_, key) => values[key])
+  let expanded = String(template ?? '').replace(/\{date(?::([^{}]*))?\}/g, (_, inline) => formatDate(createdAt, inline ?? dateFormat))
+  expanded = expanded.replace(/\{(time|yyyy|mm|dd|id8|id)\}/g, (_, key) => values[key])
   // Placeholders and literals both lose characters that are invalid in a name.
   return expanded.replace(UNSAFE, '')
 }
 
 /** Provisional real folder name used until the first title is known: <date>-<id8>. */
-export function folderName(sessionId, createdAt) {
-  return `${dateParts(createdAt).date}-${shortId(sessionId)}`
+export function folderName(sessionId, createdAt, dateFormat = DEFAULTS.dateFormat) {
+  const date = formatDate(createdAt, dateFormat)
+  return finishName(date === '' ? shortId(sessionId) : `${date}-${shortId(sessionId)}`)
 }
 
 /**
@@ -657,11 +677,11 @@ export function apply(ctx, config) {
     await mkdir(root, { recursive: true })
     // Initial real folder name: <linkPrefix><first message clipped like DSH's
     // fallback title>. When the summary title arrives the folder is renamed.
-    const prefix = expandPrefix(settings.linkPrefix, session.id, header.createdAt)
+    const prefix = expandPrefix(settings.linkPrefix, session.id, header.createdAt, settings.dateFormat)
     let max = settings.maxNameChars
     if (IS_WINDOWS) max = Math.min(max, WINDOWS_PATH_BUDGET - charLength(root) - 1)
     const fallback = max >= 8 ? linkName(prefix, fallbackTitle(firstText(messages)), max) : ''
-    const base = fallback !== '' ? fallback : folderName(session.id, header.createdAt)
+    const base = fallback !== '' ? fallback : folderName(session.id, header.createdAt, settings.dateFormat)
     let folder
     for (let index = 1; index <= 50 && folder === undefined; index++) {
       const candidate = join(root, index === 1 ? base : `${base}-${index}`)
@@ -721,11 +741,11 @@ export function apply(ctx, config) {
       ...(sourceId8 === '' ? [] : [sourceId8]),
       ...(rawTitle === '' ? [] : [rawTitle]),
     ].join('-')
-    const prefix = expandPrefix(settings.linkPrefix, session.id, header.createdAt)
+    const prefix = expandPrefix(settings.linkPrefix, session.id, header.createdAt, settings.dateFormat)
     let max = settings.maxNameChars
     if (IS_WINDOWS) max = Math.min(max, WINDOWS_PATH_BUDGET - charLength(root) - 1)
     let base = max >= 8 ? linkName(prefix, titlePart, max) : ''
-    if (base === '') base = folderName(session.id, header.createdAt)
+    if (base === '') base = folderName(session.id, header.createdAt, settings.dateFormat)
     let folder
     for (let index = 1; index <= 50 && folder === undefined; index++) {
       const candidate = join(root, index === 1 ? base : `${base}-${index}`)
@@ -934,7 +954,7 @@ export function apply(ctx, config) {
   /** Parent, expanded prefix and length budget for a name placed next to `folder`. */
   const linkNames = (session, folder) => {
     const parent = dirname(folder)
-    const prefix = expandPrefix(settings.linkPrefix, session.id, session.header?.createdAt)
+    const prefix = expandPrefix(settings.linkPrefix, session.id, session.header?.createdAt, settings.dateFormat)
     let max = settings.maxNameChars
     if (IS_WINDOWS) max = Math.min(max, WINDOWS_PATH_BUDGET - charLength(parent) - 1)
     if (max < 8) {

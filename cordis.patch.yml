@@ -10,7 +10,8 @@
 #       subfolders: [process, output]
 #       readme: true
 #       promptSection: true
-#       linkPrefix: '{date}-{id8}-'   # name prefix for the real folder and links: {date} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
+#       linkPrefix: '{date}-{id8}-'   # name prefix for the real folder and links: {date} {date:FORMAT} {id8} {id} {time} {yyyy} {mm} {dd}; '' = title only
+#       dateFormat: 'YYYYMMDD'        # format for {date}: YYYY YY MM DD HH mm ss, other characters kept verbatim
 #       maxNameChars: 96              # name length including the prefix
 #       linkAutoTitles: false         # true = automatic titles after the first also create links (default: later manual renames only)
 #       keepPreviousLinks: true       # keep links of earlier titles

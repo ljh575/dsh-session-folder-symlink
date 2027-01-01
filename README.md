@@ -23,11 +23,11 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
 
 ```
 <root>/                                          root 默认 = 会话所在工作区
-├── 2026-12-15-0e23ac5a-会话文件夹支持软链接/      ← 真实目录：首条消息时先以 <linkPrefix><首条消息截断> 创建，摘要标题到达后改名为摘要标题
+├── 20261215-0e23ac5a-会话文件夹支持软链接/       ← 真实目录：首条消息时先以 <linkPrefix><首条消息截断> 创建，摘要标题到达后改名为摘要标题
 │   ├── process/   output/   README.md
 │   └── .session-folder.json                     ← 标记：会话ID、命名标题、链接列表、改名历史
-├── 2026-12-15-0e23ac5a-会话文件夹重设计 → 真实目录   ← 之后再改名生成的链接
-└── 2026-12-18-a1b2c3d4-fork-0e23ac5a-会话文件夹支持软链接/   ← fork 会话自己的真实目录（新 id + 原 id 前8位 + 原标题）
+├── 20261215-0e23ac5a-会话文件夹重设计 → 真实目录    ← 之后再改名生成的链接
+└── 20261218-a1b2c3d4-fork-0e23ac5a-会话文件夹支持软链接/    ← fork 会话自己的真实目录（新 id + 原 id 前8位 + 原标题）
 ```
 
 ## 行为
@@ -82,7 +82,8 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
     subfolders: [process, output]
     readme: true
     promptSection: true           # 系统提示注入文件归放说明
-    linkPrefix: '{date}-{id8}-'   # 名称前缀模板（真实目录名和链接名都用）：{date} {id8} {id} {time} {yyyy} {mm} {dd}；'' = 只用标题
+    linkPrefix: '{date}-{id8}-'   # 名称前缀模板（真实目录名和链接名都用）：{date} {date:格式} {id8} {id} {time} {yyyy} {mm} {dd}；'' = 只用标题
+    dateFormat: 'YYYYMMDD'        # {date} 的格式：YYYY YY MM DD HH mm ss，其他字符原样保留
     maxNameChars: 96              # 名称总长（含前缀），超长只截断标题
     linkAutoTitles: false         # true = 自动生成的标题也建链接（默认只有手动改名建链接）
     keepPreviousLinks: true       # 保留旧链接
@@ -90,6 +91,8 @@ dsh plugin --profile <profile> add /path/to/dsh-session-folder-symlink
     titleMode: symlink            # symlink = 建目录链接 | rename = 直接改名文件夹
     renameFallback: true          # symlink 模式下链接失败时改名文件夹
 ```
+
+`{date}` 默认按 `dateFormat` 展开（默认 `YYYYMMDD`，如 `20261219`）；也可以在 `linkPrefix` 里用 `{date:YYYY-MM-DD_HHmmss}` 内联覆盖。时间取会话创建时间（fork 取 fork 自己的创建时间），按本地时区计算；非法文件名字符仍会被名称清洗去掉。
 
 ## 名称清洗
 

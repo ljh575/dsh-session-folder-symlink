@@ -9,7 +9,7 @@ import * as plugin from '../index.js'
 const LINK_TYPE = process.env.SFS_LINK_TYPE ?? 'auto'
 const CREATED = Date.parse('2026-12-15T10:00:00')
 const SID = 'session-0e23ac5a-1958-400f-9edc-61ce6d0b48ac'
-const BASE = '2026-12-15-0e23ac5a'
+const BASE = '20261215-0e23ac5a'
 
 function harness(workspace, config = {}) {
   const handlers = {}
@@ -119,6 +119,14 @@ test('naming helpers', () => {
   assert.equal(Array.from(plugin.linkName(prefix, '😀'.repeat(100), 64, '-2')).length, 64)
   assert.equal(plugin.linkName('', 'CON', 64), '_CON')
   assert.equal(plugin.expandPrefix('{id8}_<x>', SID, CREATED), '0e23ac5a_x')
+  assert.equal(plugin.resolveSettings({}).dateFormat, 'YYYYMMDD')
+  assert.equal(plugin.formatDate(CREATED, 'YYYYMMDD'), '20261215')
+  assert.equal(plugin.formatDate(CREATED, 'YY.MM.DD HH:mm:ss'), '26.12.15 10:00:00')
+  assert.equal(plugin.formatDate(CREATED, 'YYYY年MM月DD日'), '2026年12月15日')
+  assert.equal(plugin.expandPrefix('{date}-{id8}-', SID, CREATED, 'YYYY_MM_DD'), '2026_12_15-0e23ac5a-')
+  assert.equal(plugin.expandPrefix('{date:YYYYMMDD-HHmmss}-{id8}-', SID, CREATED), '20261215-100000-0e23ac5a-')
+  assert.equal(plugin.expandPrefix('{yyyy}-{mm}-{dd}-{id8}-', SID, CREATED), '2026-12-15-0e23ac5a-')
+  assert.equal(plugin.folderName(SID, CREATED, 'YYYY-MM-DD'), '2026-12-15-0e23ac5a')
   assert.equal(plugin.resolveSettings({}).maxNameChars, 96)
   assert.equal(plugin.resolveSettings({}).linkAutoTitles, false)
   assert.equal(plugin.resolveSettings({}).folderSummaryChars, undefined)
@@ -496,7 +504,7 @@ test('a v1.1.0 bare placeholder folder is renamed to the DSH fallback title befo
 })
 
 const FORK_ID = 'session-forked1234-aaaa'
-const FORK_PREFIX = '2026-12-15-forked12-'
+const FORK_PREFIX = '20261215-forked12-'
 
 async function makeManagedSource (workspace, name = `${BASE}-Source`) {
   const folder = join(workspace, name)
@@ -715,4 +723,24 @@ test('resuming aligns an existing lowercase folder with its title casing', async
   const marker = await waitForMarker(upperFolder, m => m.folder === upperName)
   assert.equal(marker.history.at(-1).source, 'case')
   assert.equal(marker.history.at(-1).from, lowerName)
+})
+
+test('dateFormat config and inline {date:...} form folder names', async () => {
+  const workspace = await ws()
+  const h = harness(workspace, { dateFormat: 'YYYY-MM-DD' })
+  await h.firstMessage('hello')
+  const legacyStyle = join(workspace, '2026-12-15-0e23ac5a-hello')
+  assert.equal(h.cwd.get(SID), legacyStyle)
+  assert.deepEqual(await list(workspace), ['2026-12-15-0e23ac5a-hello'])
+
+  const workspace2 = await ws()
+  const h2 = harness(workspace2, { linkPrefix: '{date:YYYYMMDD-HHmmss}-{id8}-' })
+  await h2.firstMessage('hello')
+  assert.equal(h2.cwd.get(SID), join(workspace2, '20261215-100000-0e23ac5a-hello'))
+
+  const workspace3 = await ws()
+  const h3 = harness(workspace3, { dateFormat: 'YY.MM.DD' })
+  await h3.firstMessage('')
+  assert.equal(h3.cwd.get(SID), join(workspace3, '26.12.15-0e23ac5a'))
+  assert.deepEqual(await list(workspace3), ['26.12.15-0e23ac5a'])
 })
